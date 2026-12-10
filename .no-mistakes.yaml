@@ -1,0 +1,3 @@
+commands:
+  lint: 'conda run -n my-project ruff check .'
+  test: 'conda run -n my-project pytest -q -m "not slow and not hardware"'

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.env
+data/*
+!data/README.md
+outputs/
+SETUP-PROGRESS.md
+refs/*
+!refs/README.md

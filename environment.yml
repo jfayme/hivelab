@@ -1,0 +1,14 @@
+name: my-project
+channels: [conda-forge]
+dependencies:
+  - python=3.14   # robotics (LeRobot) projects: 3.13, see the template page
+  - numpy
+  - pandas
+  - pytest
+  - hypothesis
+  - ruff
+  - pre-commit
+  - pip
+  # add what the project needs, e.g. rdkit, scikit-learn, pytorch
+  - pip:
+      - -e .

@@ -1,0 +1,25 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.0   # `pre-commit autoupdate` refreshes every rev to the latest release
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=2000]
+      - id: detect-private-key
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.8.1
+    hooks:
+      - id: nbstripout
+  - repo: local
+    hooks:
+      - id: protect-known-answers
+        name: known answers are human-owned (set ALLOW_KNOWN_ANSWERS=1 to commit a deliberate change)
+        entry: python -c "import os, sys; sys.exit(0 if os.environ.get('ALLOW_KNOWN_ANSWERS') == '1' else 1)"
+        language: system
+        files: ^tests/known_answers/(?!README\.md$)
+        pass_filenames: false
