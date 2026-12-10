@@ -1,17 +1,31 @@
-# my-project
-One sentence: the scientific question this code answers.
+# hivelab
+Can a low-cost, vision-guided workstation built around the Seeed reBot B601-RS arm carry out chemist-validated synthesis steps (vial transfer, liquid dosing, heating, sampling) reliably and safely enough for an AI agent to run closed-loop exploratory chemistry, starting with metal-templated imine assemblies?
 
 ## Commands
-- Environment: `conda env create -f environment.yml`, then `conda activate my-project`
+- Environment: `conda env create -f environment.yml`, then `conda activate hivelab`
 - Fast tests: `pytest -q -m "not slow and not hardware"`
 - Lint and format: `ruff check . --fix` and `ruff format .`
 
 ## Layout
-- src/my_project/: the package. notebooks/: exploration only, never imported.
+- src/hivelab/: the package. notebooks/: exploration only, never imported.
 - tests/known_answers/: reference values supplied by the human, each with its source.
 - docs/plans/: one plan per feature (handoff-plan skill). docs/adr/: key decisions and why.
 - data/: not in git; data/README.md says where the data came from.
 - refs/: local papers and third-party code, not in git. Read when relevant; never import from it; reused code goes into src/ with its licence and source.
+
+## Project facts
+- Arm: reBot B601-RS, 6 revolute joints + a 1-motor gripper. RobStride RS06 on joints 1-3, RS00 on joints 4-6 and the gripper. CAN at 1 Mbit/s through a PCAN-USB adapter; motor IDs 1-7, host ID 0xFD; 48 V supply.
+- Motor SDK: `motorbridge` (pip; works in radians). Kinematics: Pinocchio from conda-forge (PyPI `pin` has no Windows wheels). Viewer: MeshCat. Tags: `pupil-apriltags`. Hand-eye: OpenCV.
+- Robot model: `ReBot_Arm_RS.urdf` from Seeed-Projects/reBot-DevArm, at the commit recorded next to the copy in `src/hivelab/assets/`. Tool frame: `gripper_end`. Meshes live in data/, not in git.
+- Control host: Windows 11 laptop (proposed in ADR-0002). Seeed's guides assume Ubuntu; motorbridge's Windows PCAN backend is marked experimental.
+- LeRobot is used only for WP2 (datasets, SmolVLA). Its robot actions and observations are in degrees.
+- Seeed's joint limits disagree between the URDF, the wiki and the LeRobot plugin. None of them is a safety limit for this station.
+
+## Units and frames
+- Inside the code, SI: rad, rad/s, m, m/s, s, N·m, kg. Chemistry: volumes in µL, concentrations in mol/L, temperatures in °C.
+- The unit goes in the name: `q_rad`, `v_max_rad_s`, `tcp_xyz_m`, `volume_ul`, `conc_mol_l`, `temp_c`.
+- Degrees only at the edges (LeRobot adapter, human-facing output), converted in one place.
+- `T_a_b` is the pose of frame b in frame a (4x4 homogeneous, metres). The base frame is the URDF `base_link`.
 
 ## Scientific rules for this project
 - tests/known_answers/ is the source of truth: agents may add tests around it, never change expected values.
@@ -20,5 +34,14 @@ One sentence: the scientific question this code answers.
 - Fail loudly: no silent fallbacks; report counts of dropped or filled values.
 - Fix random seeds; save a provenance file next to every result.
 
+## Robot safety rules
+- Every motion command passes through `hivelab.safety` (one gate), and only the arm backend talks to motorbridge.
+- Safety limits (joint ranges, speeds, workspace, gripper torque, stop behaviour) come from the human (tests/known_answers/robot_limits.csv), never from a guess, the URDF or Seeed defaults.
+- Fail closed: stale feedback, a timeout, a limit breach or an unknown state stops motion and raises. Never clamp a target into range silently.
+- Never set motor zero, write motor IDs or motor parameters, run `lerobot-calibrate`, or use a `motorbridge-cli` command that enables motors. The human does these in MotorBridge Studio.
+- Never call the Seeed LeRobot follower's `disconnect()` or `safe_zero()` with labware on the deck: they drive the arm to zero with no collision check.
+- Hardware tests are marked `hardware` and run only with the human present. Everything else runs against the simulated arm.
+
 ## Workflow
 - Who does what: agent-roles skill. Plans: handoff-plan skill. Science review: sci-review skill on sci- branches.
+- Anything that changes motion limits, speeds, workspace bounds, calibration or stop behaviour is a sci- branch.
