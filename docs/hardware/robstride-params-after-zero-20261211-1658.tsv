@@ -1,0 +1,34 @@
+# RobStride arm parameters export (TSV)
+# vendor: robstride
+# joints: 1, 2, 3, 4, 5, 6, 7
+# writable params: 25
+# cell values: numeric | "SKIP" (firmware read-rejected, row skipped on import) | "ERR" (read failed) | "offline" (joint offline)
+# priority: high = safety/motion/tuning-critical, review before import.
+# import: split each non-"#" line by tab; skip cells that are not numeric.
+
+param_id	type	name	desc_zh	access	priority	J1	J2	J3	J4	J5	J6	J7
+0x7005	i8	run_mode	控制模式 0=MIT运控,1=位置(PP),2=速度,3=电流,5=位置(CSP)	rw	high	0	0	0	0	0	0	0
+0x7006	f32	iq_ref	电流模式Iq指令 A	rw	normal	0	0	0	0	0	0	0
+0x700a	f32	spd_ref	速度模式转速指令 rad/s	rw	normal	0	0	0	0	0	0	0
+0x700b	f32	limit_torque	转矩限制 Nm	rw	high	36	36	36	14	14	14	14
+0x7010	f32	cur_kp	电流环Kp	rw	high	0.17000000178813934	0.17000000178813934	0.17000000178813934	0.125	0.125	0.125	0.125
+0x7011	f32	cur_ki	电流环Ki	rw	normal	0.012000000104308128	0.012000000104308128	0.012000000104308128	0.015799999237060547	0.015799999237060547	0.015799999237060547	0.015799999237060547
+0x7014	f32	cur_filter_gain	电流滤波系数 0~1	rw	normal	0.10000000149011612	0.10000000149011612	0.10000000149011612	0.10000000149011612	0.10000000149011612	0.10000000149011612	0.10000000149011612
+0x7016	f32	loc_ref	位置模式角度指令 rad	rw	normal	0.00004261069989297539	0.00012783209967892617	0.00004259745401213877	0	-0.00003833770824712701	0	0.0002300977794220671
+0x7017	f32	limit_spd	位置(CSP)速度限制 rad/s	rw	high	10	10	10	33	33	33	33
+0x7018	f32	limit_cur	速度/位置模式电流限制 A	rw	high	57	57	57	16	16	16	16
+0x701e	f32	loc_kp	位置环Kp	rw	high	13	17	17	15	18	10	10
+0x701f	f32	spd_kp	速度环Kp	rw	normal	12	13.5	13.5	8	5	5	5
+0x7020	f32	spd_ki	速度环Ki	rw	normal	0.019999999552965164	0.019999999552965164	0.019999999552965164	0.019999999552965164	0.019999999552965164	0.019999999552965164	0.019999999552965164
+0x7021	f32	spd_filter_gain	速度滤波系数	rw	normal	0.10000000149011612	0.10000000149011612	0.10000000149011612	0.05000000074505806	0.05000000074505806	0.05000000074505806	0.05000000074505806
+0x7022	f32	acc_rad	速度模式加速度 rad/s^2	rw	normal	12	1.5	1.5	20	20	20	20
+0x7024	f32	vel_max	位置(PP)速度 rad/s	rw	high	10	10	10	1	1	1	1
+0x7025	f32	acc_set	位置(PP)加速度 rad/s^2	rw	normal	10	10	10	10	10	10	10
+0x7026	u16	EPScan_time	主动上报周期 1=10ms,每+1递增5ms	rw	normal	3	3	3	3	3	3	3
+0x7028	u32	canTimeout	CAN超时阈值 20000=1s	rw	normal	0	0	0	0	0	0	0
+0x7029	u8	zero_sta	零点标志位 0=0~2π,1=-π~π	rw	high	1	1	1	1	1	1	1
+0x702a	u8	damper	阻尼开关 1=取消关机反驱保护	rw	high	0	0	0	0	0	0	0
+0x702b	f32	add_offset	零位偏置 rad	rw	normal	0	0	0	0	0	0	0
+0x702c	u8	alveolous_open	齿槽补偿开关 1=启用	rw	normal	SKIP	SKIP	SKIP	SKIP	SKIP	SKIP	SKIP
+0x702d	u8	iq_test	初始化校准开关 1=启用	rw	normal	SKIP	SKIP	SKIP	SKIP	SKIP	SKIP	SKIP
+0x702e	f32	dcc_set	PP模式减速度 rad/s^2	rw	normal	SKIP	SKIP	SKIP	SKIP	SKIP	SKIP	SKIP
