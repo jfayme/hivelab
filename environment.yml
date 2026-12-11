@@ -1,7 +1,7 @@
-name: my-project
-channels: [conda-forge]
+name: hivelab
+channels: [conda-forge, nodefaults]
 dependencies:
-  - python=3.14   # robotics (LeRobot) projects: 3.13, see the template page
+  - python=3.13   # chosen for the project (docs/plans/robot-setup.md, D3)
   - numpy
   - pandas
   - pytest
@@ -9,6 +9,7 @@ dependencies:
   - ruff
   - pre-commit
   - pip
-  # add what the project needs, e.g. rdkit, scikit-learn, pytorch
   - pip:
+      # Motor SDK, pinned so Windows and Ubuntu drive the motors with the same version
+      - motorbridge==0.6.1
       - -e .
