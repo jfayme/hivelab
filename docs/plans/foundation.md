@@ -39,7 +39,14 @@ Everything else in WP1-WP3 sits on this path. Vial transfer, dosing, AprilTag se
   | 6 | ±3.14 rad (±180°) | ±180° | ±130° |
   | gripper | 0-50 mm per finger | 0 to 345° (motor) | 0 to 270° (after a ×6 scale) |
 
-  The LeRobot values are in its own action space, which flips the signs of joints 3-5. The URDF velocity limits (50 and 40 rad/s) and efforts (36 and 14 N·m) are actuator ratings, not safe speeds.
+  The LeRobot values are in its own action space, which flips the signs of joints 3-5. The URDF velocity limits (50 and 40 rad/s) and efforts (36 and 14 N·m) are actuator ratings, not safe speeds. Seeed's MIT-control page (https://wiki.seeedstudio.com/rebot_arm_b601_rs_mit_control/, read 2026-12-11) gives the same ranges as the Pinocchio page.
+- **Seeed's `rebot_control` library** (MIT licence, on the MIT-control page, Linux only) states that it enforces "no software joint limits or workspace limits". It is a source of facts, not a dependency:
+  - temperature levels 80 / 125 / 140 °C (alarm; stop and return to zero; emergency disable), read at 2 Hz;
+  - commands at 200 Hz, with example speeds of 15-20°/s;
+  - Ctrl-C makes a slow return to zero (peak 30°/s), and a communication error makes an immediate disable with no return to zero;
+  - joint 2 stall protection beyond about 70% of reach, cleared only by a power cycle.
+- **In MIT mode the motors enforce no speed limit.** The motor parameters `limit_spd` and `vel_max` act only in the CSP and PP position modes. In MIT mode speed is bounded only by our trajectory, our gate and the gains.
+- **Factory and template `canTimeout` = 0** on all motors (setup log, 2026-12-11). An enabled motor keeps its last command if the host goes silent.
 - **The LeRobot follower plugin is not safe as-is for a crowded deck.** Its README marks the RS variant "still being refined". `max_relative_target` defaults to `None`. `disconnect()` calls `safe_zero()`, which drives every joint back to zero with no collision check. `calibrate()` resets every motor's zero at the arm's current pose.
 - **`reBotArm_control_py`** (Seeed's Pinocchio SDK) requires Python <3.12 and has no LICENSE file. The wrc project found that it loads the URDF named in its global config, ignoring the hardware file passed in, so the wrong tool frame can load silently. We read it; we do not install it.
 - **motorbridge 0.6.1** has Windows wheels for Python 3.10-3.14. Its docs call the Windows PCAN backend experimental (`can0` maps to `PCAN_USBBUS1`). Since 0.6.0, `get_state_snapshot()` returns each motor's state with its age and a sequence number, which is what a fail-closed staleness check needs. MotorBridge Studio and the gateway must be closed before our code opens the bus, because they share host ID 0xFD.
@@ -92,13 +99,23 @@ Two templates sit next to this plan. Fill them in and copy them to `tests/known_
 
 `foundation_robot_limits_TEMPLATE.csv`, needed before any motion:
 - Joint position min/max (rad). Pick values inside all three Seeed columns above, with margin for this deck.
-- Joint velocity and acceleration caps (rad/s, rad/s²). Slow values for M1 are fine; we can raise them later on a sci- branch.
+- Joint velocity and acceleration caps (rad/s, rad/s²). Slow values for M1 are fine; we can raise them later on a sci- branch. They are used three times:
+  - the trajectory is planned within them;
+  - every waypoint is checked against them;
+  - the **measured** joint speed is watched while moving, and an overspeed (arm falling, runaway) stops the motion.
 - TCP speed cap (m/s).
-- Workspace box in the base frame (m), including a z_min above the table and labware. Keep it inside Seeed's 70%-of-reach advice.
+- Workspace box in the base frame (m), including a z_min above the table and labware. **Decided 2026-12-11:** the workspace also stays inside 70% of Seeed's reach (754 mm with the gripper, so about 0.53 m). Still open:
+  - what the reach is measured from (base axis or shoulder);
+  - whether to add a keep-out cylinder around the arm's own base.
 - Park pose (rad): a pose that is safe for the deck.
 - MIT gains kp and kd per joint. They change how the arm moves, so you approve them. Seeed's RS config is a starting point: kp 50/150/150/50/50/50, kd 3/10/10/5/4/4.
 - Settle tolerance, tracking-error bound (rad) and maximum feedback age (s).
-- Maximum motor temperature (°C). The RobStride hardware cuts out above 145 °C; the LeRobot plugin uses 115, 125 and 135 °C (warn, stop the program, torque off).
+- Motor temperature levels (°C). For comparison: the RobStride hardware cuts out above 145 °C, the LeRobot plugin uses 115 / 125 / 135 °C, and Seeed's `rebot_control` uses 80 / 125 / 140 °C. **Decided by you, 2026-12-11:**
+  - **80 °C, warn.** In slow lab work the motors should run far below this, so the warning flags an anomaly such as a stall or joint 2 holding at long reach.
+  - **110 °C, park and cool.** Stop the current motion, return to the zero pose by a **safe path**, disable the motors there and wait for them to cool. Holding a pose keeps current flowing, so it keeps heating the motors. The zero pose is folded and self-supporting with torque off: the arm sat there unpowered for the whole setup session with readings stable to 0.015°. A straight joint-space move to zero, as Seeed's libraries do, is **not** a safe path on a full deck. The safe path still has to be defined, for example lift to a clearance height, then the park route.
+  - **125 °C, final level.** This leaves about 20 °C of margin before the motor's own uncontrolled cut-out at 145 °C. Its action is the stop behaviour below.
+  - **Open:** the resume temperature after cooling, and whether resuming needs your acknowledgement.
+  - In a chemistry lab, also compare with the lowest auto-ignition temperature of the solvents in use (see their SDS).
 - Stop behaviour on a fault: `hold` (keep the last target), `damp` (kp = 0, kd > 0, so the arm sinks slowly) or `torque_off` (the arm falls).
 
 `foundation_robot_geometry_TEMPLATE.csv`, measured in the read-only session (step 8a):
@@ -130,7 +147,7 @@ Copy `ReBot_Arm_RS.urdf` (commit `7faab15`) into `src/hivelab/assets/rebot_b601_
 Tests (Gemini): FK against `tests/known_answers/robot_geometry.csv`; the rotation part of FK is orthonormal for random q; the file's sha256 matches `SOURCE.md`; wrong shape or NaN in `q_rad` raises.
 
 **2. [Claude] Limits and safety gate**
-`hivelab/safety/limits.py` loads `robot_limits.csv` into a frozen dataclass and fails on any missing or blank row. `hivelab/safety/gate.py` provides `check_target(q)`, `check_waypoint(q_prev, q_next, dt_s)` (position, velocity and acceleration caps, TCP workspace box) and `check_state(state)` (feedback age, temperature). Each raises `SafetyViolation` with a reason, and none ever clamps.
+`hivelab/safety/limits.py` loads `robot_limits.csv` into a frozen dataclass and fails on any missing or blank row. `hivelab/safety/gate.py` provides `check_target(q)`, `check_waypoint(q_prev, q_next, dt_s)` (position, velocity and acceleration caps, TCP workspace box) and `check_state(state)` (feedback age, measured joint speed against the caps, and the three temperature levels: warn, park-and-cool, final). Each raises `SafetyViolation` with a reason, and none ever clamps.
 Tests (Gemini): values just inside the limits pass and just outside raise; a missing row raises; NaN raises; hypothesis tests that any q inside the limits passes `check_target`.
 
 **3. [Claude] Trajectory**
@@ -143,7 +160,7 @@ Implementation, by Gemini in `hivelab/arm/sim.py`: `SimArm`, a first-order track
 Tests (Claude): the sim converges to the commanded target; each injected fault shows up in `read_state()`.
 
 **5. [Claude] `move_joints` command**
-`hivelab/commands.py`: read a fresh state → `check_state` → plan the trajectory → check every waypoint before moving → stream targets at 50 Hz. On each cycle: feedback age, tracking error and `check_waypoint`. On any failure, or Ctrl-C, call `stop(behaviour)` and raise. Then the settle check with a timeout. Return a `RunRecord` and write a provenance file to `data/runs/` (git commit, sha256 of the limits file, timestamps, commanded and measured q).
+`hivelab/commands.py`: read a fresh state → `check_state` → plan the trajectory → check every waypoint before moving → stream targets at 50 Hz. On each cycle: feedback age, tracking error, measured speed, temperature and `check_waypoint`. On any failure, or Ctrl-C, call `stop(behaviour)` and raise. A temperature at the park-and-cool level instead triggers the safe park, disable and cool-down, once that path is defined; until then it stops. Then the settle check with a timeout. Return a `RunRecord` and write a provenance file to `data/runs/` (git commit, sha256 of the limits file, timestamps, commanded and measured q).
 Tests (Gemini), with `SimArm`: the success path; an out-of-limit goal leaves the command log empty; stale feedback mid-move calls stop and raises; a tracking error calls stop; the provenance file contains the sha256 of the limits file.
 
 **6a. [Claude] `MotorBridgeArm`, read-only**
@@ -157,10 +174,13 @@ Tests (Gemini): with the fake object, the right MIT frames are sent; `enable()` 
 **7. [Gemini] CLI and MeshCat mirror**
 `hivelab mirror` stays read-only: torque is never enabled; it shows live q in MeshCat and prints the TCP. `hivelab move-joints --to park|A` uses `SimArm` by default; `--hardware` needs a typed confirmation.
 Tests (Claude): the default backend is the sim; `mirror` never calls `enable()`; `--hardware` without confirmation exits without moving.
+**Later extension, decided 2026-12-11 and postponed until steps 2 and 6a exist:** a live terminal safety monitor. Per joint it shows the angle against its limits, the speed, the temperature level and the feedback age, plus the gate's status. Two design constraints:
+- It displays exactly the `JointState`, limits and checks that the gate uses, never its own motor reads or its own limits.
+- Only one process can own the CAN bus (host ID 0xFD). So during motion the monitor shows the state the controller publishes, and it never opens the bus itself.
 
 **8. [You, attended] Hardware sessions**
 Before each session: the arm is clamped, the deck is empty, you are 1 m clear with the stop in reach, PCAN DIP switch on 120R, MotorBridge Studio closed.
-- (a) After 6a: run `hivelab mirror` with torque off. Move each joint by hand, record its sign and offset, measure the TCP at three poses, and fill `robot_geometry.csv`.
+- (a) After 6a: run `hivelab mirror` with torque off. Move each joint by hand, record its sign and offset, measure the TCP at three poses, and fill `robot_geometry.csv`. The signs were already measured during setup on 2026-12-11 by a torque-off direction check: all six joints are +1, see `docs/hardware/b601-bringup-log.md`. Here MeshCat confirms them visually. The offsets are 0 by construction, because the zero was set at the URDF zero pose with a spirit level. Their real size is what the TCP measurements test.
 - (b) After 7: a single slow move of joint 1 by +0.1 rad from park, then the acceptance run (section 7).
 
 ## 9. README sentence: alternatives
@@ -180,4 +200,12 @@ Before each session: the arm is clamped, the deck is empty, you are 1 m clear wi
 - Windows PCAN is experimental in motorbridge. M0 measures it; the fallback is an Ubuntu PC (ADR-0002).
 - Python timing jitter on Windows at 50 Hz. M0 measures it; the fallback is motor-side profiles (ADR-0006).
 - A torque loss drops the arm. Stop behaviour and e-stop wiring are your decision (question 3).
+- **A motor read can be wrong while reporting success.**
+  - What happened: during setup, `motorbridge-cli robstride-read-param` returned 1.7e-18 rad for a joint sitting at 0.042 rad, with exit code 0. That was 1 in about 1900 reads (setup log).
+  - What it means for `read_state()` and the gate: never trust a single sample. Check every reading for plausibility:
+    - a change since the last sample that would need more than the overspeed limit fails;
+    - a value off the encoder grid, or not finite, fails;
+    - an old or repeated snapshot sequence number fails.
+  - Any failure counts as stale feedback, so motion stops (fail closed).
+  - Still to check: whether the MIT feedback path (`get_state_snapshot`) shows the same fault.
 - Seeed's software changes fast (the LeRobot plugin, motorbridge 0.4 to 0.6 in months). We pin versions and read their code only from `refs/` at known commits.

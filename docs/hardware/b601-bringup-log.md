@@ -202,3 +202,50 @@ After the hand moves the arm was left slightly off zero. Read at 2026-12-11 17:1
 - Seeed's default parameter template written after the zero (A5, Seeed's order). Verified against the template and the previous export.
 - Zero verified: within 0.004° after a power cycle, unchanged by the template write, and the hand-move check passed (A7).
 - Open: K3 tolerance (0.01 rad suggested, not confirmed; the power-cycle results are about 130× inside it), `canTimeout` = 0 (decide before the first powered move), and the J1/J4/J5/J6 sign check against the URDF (`foundation.md` 8a).
+
+## Additional checks after Phase A (2026-12-11, evening)
+
+### Joint direction (motor sign against the URDF), torque off
+- Method: positive directions were derived from the URDF joint axes at q = 0 (`ReBot_Arm_RS.urdf` at `7faab15`, axes in the base frame):
+  - J1 axis −z: clockwise seen from above.
+  - J4 axis −y: gripper tip up.
+  - J5 axis +z: anticlockwise seen from above.
+  - J6 axis −x: anticlockwise looking from the base towards the tip.
+
+  The human moved each joint about 20° in that direction and back, holding about 10 s, in the order J1, J4, J6, J5 (J6 before J5, as the human reported). Claude recorded with the same read-only loop as the hand-move check.
+- A first 20-minute recording captured no moves (the human was away). It doubles as a stability record: the untouched arm stayed within about 0.03° of the 17:14 reference on all joints over 168 sweeps with 0 ERR.
+- Raw data: [direction-check-20261211-1820.csv](direction-check-20261211-1820.csv), sha256 `49875c847111ead5a141816d5b51b4e20cb1597cd5dfc11bd7f87db784a32c00`. 40 sweeps, 0 ERR.
+
+  | Joint | Reading in the URDF-positive direction | Motor-to-URDF sign |
+  |---|---|---|
+  | J1 | +36.1° | +1 |
+  | J2 | +19.2° (hand-move check, only possible direction) | +1 |
+  | J3 | +31.2° (hand-move check, only possible direction) | +1 |
+  | J4 | +37.5° | +1 |
+  | J5 | +46.3° | +1 |
+  | J6 | +54.4° | +1 |
+  | J7 gripper | +85.3° when opening (hand-move check) | opening is positive |
+
+- Result: motor and URDF signs agree on all six arm joints. Caveat: this assumes each joint was moved in the direction instructed; the recording cannot tell the direction independently. MeshCat (`foundation.md` 8a) will cross-check it visually.
+
+### A spurious read
+- In this recording, at t = 230.34 s, motor 5 returned **1.7488769498478957e-18 rad**. The reads 7.2 s before and after both returned 0.04245295748114586 rad, identical to all digits, and J5 was not being moved. The CLI exited 0 with no warning.
+- Evidence that it is not physical: real readings are whole multiples of the joint's encoder step (2π/163840 = 3.835e-5 rad for RS00; 2π/147456 = 4.261e-5 rad for RS06, e.g. J5 0.04245 = 1107 steps). 1.7e-18 rad is not.
+- Scan of all four recordings (1890 reads) for one-sample spikes that return to the previous value: 2 found.
+  - This one.
+  - J1 at t = 187.46 s in the hand-move check (0.0419 between 0.0162 and 0.0176 rad). That is a whole 983 RS06 steps, so it is most likely a real bump of the base by hand.
+- Estimated rate of silently wrong `robstride-read-param` values: about 1 in 1900 reads. Cause unknown; a reply matched to the wrong request is a guess, not checked.
+- Consequence: a read can be wrong while reporting success. Readings must be validated (see `foundation.md` risks), never trusted from a single sample. No conclusion in this log rests on a single read: the zero and power-cycle checks agree with their neighbouring or repeated reads.
+
+### Reference reading for Phase B (replaces the 17:14 reading)
+The arm was put back near the zero pose by hand after the direction check. Read twice at 2026-12-11 18:32:46 with the gateway stopped. **Leave the arm untouched until B4.**
+
+| Motor | Read 1 (rad) | Read 2 (rad) | (deg) |
+|---|---|---|---|
+| 1 | -0.012697948142886162 | -0.01257011666893959 | -0.72 |
+| 2 | -0.001235703588463366 | -0.001278314390219748 | -0.07 |
+| 3 | -0.0023435752373188734 | -0.0023861990775913 | -0.14 |
+| 4 | 0.0025694251526147127 | 0.0024927258491516113 | 0.14 |
+| 5 | 0.04195437580347061 | 0.04214615747332573 | 2.41 |
+| 6 | 0.03727574273943901 | 0.03719904646277428 | 2.13 |
+| 7 | -0.01794757880270481 | -0.01794757880270481 | -1.03 |
