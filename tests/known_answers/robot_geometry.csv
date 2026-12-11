@@ -1,0 +1,7 @@
+input,quantity,expected,tolerance,unit,source,verified_by,date
+joint1,motor_to_urdf_sign,1,0,-,torque-off direction check 2026-12-11 (docs/hardware/b601-bringup-log.md); MeshCat cross-check pending,JFA,2026-12-11
+joint2,motor_to_urdf_sign,1,0,-,torque-off direction check 2026-12-11 (docs/hardware/b601-bringup-log.md); MeshCat cross-check pending,JFA,2026-12-11
+joint3,motor_to_urdf_sign,1,0,-,torque-off direction check 2026-12-11 (docs/hardware/b601-bringup-log.md); MeshCat cross-check pending,JFA,2026-12-11
+joint4,motor_to_urdf_sign,1,0,-,torque-off direction check 2026-12-11 (docs/hardware/b601-bringup-log.md); MeshCat cross-check pending,JFA,2026-12-11
+joint5,motor_to_urdf_sign,1,0,-,torque-off direction check 2026-12-11 (docs/hardware/b601-bringup-log.md); MeshCat cross-check pending,JFA,2026-12-11
+joint6,motor_to_urdf_sign,1,0,-,torque-off direction check 2026-12-11 (docs/hardware/b601-bringup-log.md); MeshCat cross-check pending,JFA,2026-12-11
