@@ -1,7 +1,11 @@
 # Plan: robot setup
 
-Status: draft under review (revised per human feedback on 2026-12-11). Nothing runs until you approve.
-Branch: `sci-robot-setup`. Scope: set up the unified `hivelab` Python 3.13 environment and bring the arm to a known, verified state (motor IDs, motor parameters, zero) with no powered motion. `foundation.md` is deferred for now.
+Status: Phase A done on Windows (2026-12-11, `docs/hardware/b601-bringup-log.md`). Phase B (Ubuntu) is next. Revised 2026-12-14: K3 decided, resolved questions closed.
+Branch: `sci-robot-setup`. Scope: set up the unified `hivelab` Python 3.13 environment and bring the arm to a known, verified state (motor IDs, motor parameters, zero) with no powered motion. `foundation.md` (M0/M1) follows once B4 passes.
+
+**State on 2026-12-14** (section 0 below describes the repository as it was on 2026-12-11):
+- Done: the template rename and the `hivelab` env (Python 3.13, `motorbridge==0.6.1`), commit `e50a7bd`; Phase A, with 7/7 motors on IDs 1-7 and the zero verified after a power cycle; joint signs in `tests/known_answers/robot_geometry.csv`; all 59 rows of `tests/known_answers/robot_limits.csv`, decided by you on 2026-12-11 and 2026-12-14.
+- Next: Phase B (B1-B4) on Ubuntu 24.04.
 
 ## 0. Brief
 
@@ -52,6 +56,14 @@ The repository is on branch `sci-robot-setup` (branched from `main` after commit
 
 ### Open questions
 
+**All resolved or moved by 2026-12-14:**
+1. Scope: this plan covers the environment and the bring-up; `foundation.md` is the M0/M1 plan and follows it. The rename landed in commit `e50a7bd`.
+2. Python 3.13 everywhere (`e50a7bd`). The Pinocchio pin is decided in `foundation.md` step 0.
+3. Control computer: Windows for Phase A, Ubuntu 24.04 from 2026-12-14 (Phase B). Arm: IDs 1-7 online and zeroed (A3, A6, A7), gripper fitted and zeroed closed (K2). Stop behaviour: `fault,stop_behaviour = hold`, with torque off at 125 °C and from the physical 48 V E-stop (your decision, 2026-12-14). Wrist camera, leader arm and licence stay open in `foundation.md` section 1; setup does not need them.
+4. `robot_limits.csv` is filled (2026-12-14). `robot_geometry.csv` holds the joint signs; offsets and TCP checks come in `foundation.md` step 8a. `motorbridge` is in `refs/code/` at `7aabc98`. `reBot-DevArm` and `wrc` wait for survey decision C1; the meshes go to `data/` in `foundation.md` step 1.
+
+The original questions, kept for the record:
+
 1. **Relationship and scope vs. `docs/plans/foundation.md`:** `foundation.md` already drafts step 0 (`feat/setup`) and steps 1–7 (`sci-guarded-move`) for M0 + M1. Should `docs/plans/robot-setup.md` narrow `sci-robot-setup` to a specific subset (e.g., package/env setup + URDF/limits + read-only M0 bring-up/MeshCat mirror) or replace/absorb `foundation.md` as the formal `handoff-plan`? Also confirm whether the `my_project` -> `hivelab` rename happens on `sci-robot-setup` or a separate setup branch first.
 2. **Python version conflict:** `pyproject.toml` and `environment.yml` currently specify Python `3.14`, whereas `AGENTS.md` / `foundation.md` specify Python `3.13` (with `pinocchio=3.9` and `motorbridge==0.6.1`). Which Python and Pinocchio versions should `environment.yml` pin for Windows?
 3. **Unanswered hardware/configuration questions from `foundation.md` Section 1:**
@@ -67,9 +79,9 @@ The repository is on branch `sci-robot-setup` (branched from `main` after commit
 Bring the B601-RS to a known, recorded state in a unified `hivelab` Python 3.13 environment: all 7 motors answer on IDs 1-7, carry verified motor parameters, and their zero survives a power cycle. Do it on Windows now and re-verify it on Ubuntu 24.04 from Monday 2026-12-14, without any powered motion.
 
 Answers to the brief's open questions, given your review feedback:
-- Q1: `foundation.md` is deferred for now. Note: on branch `sci-robot-setup`, `src/my_project/__init__.py`, `pyproject.toml`, `environment.yml`, `.no-mistakes.yaml`, and `tests/test_smoke.py` are still named `my_project`/`my-project` and need renaming alongside creating and filling the `hivelab` conda env.
-- Q2: Unified project Python version is set to `3.13` (in conda env `hivelab`, with latest `motorbridge`).
-- Q3 and Q4: Limits CSV, geometry CSV, and other hardware details are deferred and will be supplied incrementally when reached.
+- Q1: `foundation.md` follows this plan. The rename is done (`e50a7bd`).
+- Q2: Unified project Python version is set to `3.13` (in conda env `hivelab`, with `motorbridge==0.6.1` pinned).
+- Q3 and Q4: answered as listed under "Open questions" in section 0 (2026-12-14).
 
 ## 2. Known answers needed (from you, with their source)
 
@@ -77,7 +89,7 @@ Answers to the brief's open questions, given your review feedback:
 |---|---|---|---|
 | K1 | Did the arm arrive assembled, or as a kit that you assembled? | A kit may have motors still on the factory ID 127, which means writing IDs (step A4) | **Answered:** Arrived factory-assembled (A3 scans 1-7 to verify; skip A4 unless IDs are missing/wrong). |
 | K2 | The zero pose for joints 1-6, and whether the gripper is zeroed open or closed | Zero is set wherever the arm sits when you press the button. Neither Seeed's agent guide nor its getting-started wiki says what that pose is. | **Answered:** Unpowered at zero position, gripper closed (matches Seeed wiki; photograph in A6/A7). |
-| K3 | Tolerance for the power-cycle check, in rad | Step A7 decides "the zero persisted" if every motor reads within this value of 0 after a power cycle, with the arm unmoved | **Open:** Seeed Studio's docs (`reBot-B601-Agent-Guide` / wiki) do not publish a numeric radian threshold (only "near 0.0"). `0.01 rad` (~0.57 deg) is Claude's engineering suggestion above encoder noise — please confirm or choose another value. |
+| K3 | Tolerance for the power-cycle check, in rad | Step A7 decides "the zero persisted" if every motor reads within this value of 0 after a power cycle, with the arm unmoved. B4 uses the same value against the Windows readings. | **Answered 2026-12-14: 0.01 rad** (about 0.57°), your decision. Seeed's docs give no number (only "near 0.0"); 0.01 rad was Claude's suggestion, well above encoder noise. |
 | K4 | Approval to write Studio's "reBot Arm RobStride default parameter template" to all 7 motors | It overwrites motor-side parameters, which may include the CAN timeout and current and speed limits. Those later decide what a motor does if the host goes silent. | **Answered:** Hold — read and inspect Studio factory vs. template values in A5 first before deciding whether to write. |
 
 These are not added to `tests/known_answers/` because no code reads them yet. They go into the bring-up log (D4).
@@ -278,7 +290,8 @@ Yes. The zero sets the joint-angle reference for everything that comes later: FK
 ## 7. Questions for Claude
 
 - **Repo template rename vs. `sci-robot-setup` scope:** The user asked to forget `foundation.md` for now, use a unified `hivelab` Python 3.13 env, and start filling the package env, believing the `my_project` -> `hivelab` rename was already done. On `sci-robot-setup`, `src/my_project/`, `pyproject.toml`, `environment.yml`, `.no-mistakes.yaml`, and `tests/test_smoke.py` are still named `my_project`/`my-project`. Confirm whether the rename + initial `environment.yml` updates (`python=3.13`, `motorbridge`, etc.) should land as a step on `sci-robot-setup` or a separate setup branch first, and which starter packages belong in `environment.yml` right now.
-  - **Claude's answer (2026-12-11), waiting for your OK:**
+  - **Resolved:** the rename and the env pin landed in commit `e50a7bd`.
+  - **Claude's answer (2026-12-11), kept for the record:**
     - **Branch:** do the rename on its own `feat/setup` branch from `main`, as `foundation.md` step 0 planned. It is routine work (Gemini), and keeping it off this branch means the sci-review only covers the plan and the log. Merge it, then rebase `sci-robot-setup` on `main`. That is trivial because this branch has no commits yet. Do not commit this untracked plan on `feat/setup`.
     - **`environment.yml` now:** only what this plan uses: `python=3.13`, `pip`, the dev tools already listed, and `motorbridge==0.6.1` under `pip:`. Pinocchio and MeshCat wait until `foundation.md` resumes.
     - **Channels:** list only `conda-forge` plus `nodefaults`. The local conda config falls back to `defaults`, and this way both OSes build the env from the same channel.

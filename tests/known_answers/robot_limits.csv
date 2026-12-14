@@ -1,0 +1,60 @@
+input,quantity,expected,tolerance,unit,source,verified_by,date
+joint1,position_min,-2.5307,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint1,position_max,2.5307,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint2,position_min,-0.02,0,rad,human decision 2026-12-11: strictest source is 0; set to -0.020 so the folded zero pose (rest reads -0.07 and -0.13 deg) passes the gate,JFA,2026-12-11
+joint2,position_max,2.9671,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint3,position_min,-0.02,0,rad,human decision 2026-12-11: strictest source is 0; set to -0.020 so the folded zero pose (rest reads -0.07 and -0.13 deg) passes the gate,JFA,2026-12-11
+joint3,position_max,3.14,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint4,position_min,-1.3963,0,rad,human decision 2026-12-11: -80..80 deg covers both readings of the LeRobot sign flip (Studio -80..90),JFA,2026-12-11
+joint4,position_max,1.3963,0,rad,human decision 2026-12-11: -80..80 deg covers both readings of the LeRobot sign flip (Studio -80..90),JFA,2026-12-11
+joint5,position_min,-1.5708,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint5,position_max,1.5708,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint6,position_min,-1.5708,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint6,position_max,1.5708,0,rad,human decision 2026-12-11: strictest of URDF / Seeed wiki / LeRobot / Studio (docs/plans/foundation.md),JFA,2026-12-11
+joint1,velocity_max,0.35,0,rad/s,human decision 2026-12-14 (Lavish limits review): uniform 0.35 rad/s across J1-J6 (~0.185 m/s at 0.53 m reach),JFA,2026-12-14
+joint2,velocity_max,0.35,0,rad/s,human decision 2026-12-14 (Lavish limits review): uniform 0.35 rad/s across J1-J6,JFA,2026-12-14
+joint3,velocity_max,0.35,0,rad/s,human decision 2026-12-14 (Lavish limits review): uniform 0.35 rad/s across J1-J6,JFA,2026-12-14
+joint4,velocity_max,0.35,0,rad/s,human decision 2026-12-14 (Lavish limits review): uniform 0.35 rad/s across J1-J6,JFA,2026-12-14
+joint5,velocity_max,0.35,0,rad/s,human decision 2026-12-14 (Lavish limits review): uniform 0.35 rad/s across J1-J6,JFA,2026-12-14
+joint6,velocity_max,0.35,0,rad/s,human decision 2026-12-14 (Lavish limits review): uniform 0.35 rad/s across J1-J6,JFA,2026-12-14
+joint1,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6 (<=1.5 deg open-vial meniscus tilt),JFA,2026-12-14
+joint2,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
+joint3,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
+joint4,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
+joint5,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
+joint6,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
+tcp,speed_max,0.25,0,m/s,human decision 2026-12-14 (Lavish limits review): ISO 10218-1 reduced speed cap,JFA,2026-12-14
+workspace,x_min,0.05,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box; paired with 0.16 m base keep-out and moving-joint J3-J6 >= 0.08 m table clearance,JFA,2026-12-14
+workspace,x_max,0.53,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box (horizontal reach also capped at 0.5278 m),JFA,2026-12-14
+workspace,y_min,-0.5,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box,JFA,2026-12-14
+workspace,y_max,0.5,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box,JFA,2026-12-14
+workspace,z_min,0.1,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table TCP floor (lower on sci- branch when picking bench vials),JFA,2026-12-14
+workspace,z_max,0.65,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table ceiling (compatible with horizontal 0.5278 m reach_max),JFA,2026-12-14
+workspace,reach_max,0.5278,0,m,human decision 2026-12-11: 0.7 x Seeed reach 0.754 m (with gripper); horizontal distance of gripper_end from the base_link z axis,JFA,2026-12-11
+workspace,base_keepout_radius,0.16,0,m,human decision 2026-12-14 (Lavish limits review): clears base_link.STL 0.122 m corner radius + cable margin,JFA,2026-12-14
+park_pose,joint1,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
+park_pose,joint2,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
+park_pose,joint3,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
+park_pose,joint4,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
+park_pose,joint5,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
+park_pose,joint6,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
+joint1,mit_kp,50,0,N*m/rad,human decision 2026-12-14 (Lavish limits review): B601-RS gain paired with Pinocchio gravity feedforward capped at (12; 12; 12; 4; 4; 4) N*m,JFA,2026-12-14
+joint2,mit_kp,100,0,N*m/rad,human decision 2026-12-14 (Lavish limits review): B601-RS gain paired with Pinocchio gravity feedforward capped at (12; 12; 12; 4; 4; 4) N*m,JFA,2026-12-14
+joint3,mit_kp,100,0,N*m/rad,human decision 2026-12-14 (Lavish limits review): B601-RS gain paired with Pinocchio gravity feedforward capped at (12; 12; 12; 4; 4; 4) N*m,JFA,2026-12-14
+joint4,mit_kp,40,0,N*m/rad,human decision 2026-12-14 (Lavish limits review): B601-RS gain paired with Pinocchio gravity feedforward capped at (12; 12; 12; 4; 4; 4) N*m,JFA,2026-12-14
+joint5,mit_kp,40,0,N*m/rad,human decision 2026-12-14 (Lavish limits review): B601-RS gain paired with Pinocchio gravity feedforward capped at (12; 12; 12; 4; 4; 4) N*m,JFA,2026-12-14
+joint6,mit_kp,40,0,N*m/rad,human decision 2026-12-14 (Lavish limits review): B601-RS gain paired with Pinocchio gravity feedforward capped at (12; 12; 12; 4; 4; 4) N*m,JFA,2026-12-14
+joint1,mit_kd,3,0,N*m*s/rad,human decision 2026-12-14 (Lavish limits review): calmer 50 Hz B601-RS damping paired with Pinocchio gravity feedforward,JFA,2026-12-14
+joint2,mit_kd,5,0,N*m*s/rad,human decision 2026-12-14 (Lavish limits review): calmer 50 Hz B601-RS damping paired with Pinocchio gravity feedforward,JFA,2026-12-14
+joint3,mit_kd,5,0,N*m*s/rad,human decision 2026-12-14 (Lavish limits review): calmer 50 Hz B601-RS damping paired with Pinocchio gravity feedforward,JFA,2026-12-14
+joint4,mit_kd,3,0,N*m*s/rad,human decision 2026-12-14 (Lavish limits review): calmer 50 Hz B601-RS damping paired with Pinocchio gravity feedforward,JFA,2026-12-14
+joint5,mit_kd,2,0,N*m*s/rad,human decision 2026-12-14 (Lavish limits review): calmer 50 Hz B601-RS damping paired with Pinocchio gravity feedforward,JFA,2026-12-14
+joint6,mit_kd,2,0,N*m*s/rad,human decision 2026-12-14 (Lavish limits review): calmer 50 Hz B601-RS damping paired with Pinocchio gravity feedforward,JFA,2026-12-14
+settle,joint_error_max,0.01,0,rad,human decision 2026-12-14 (Lavish limits review): provisional with Pinocchio gravity compensation; verify static residual in M1,JFA,2026-12-14
+tracking,joint_error_max,0.1,0,rad,human decision 2026-12-14 (Lavish limits review): provisional; pair with 0.10-0.15 s persistence grace window in hivelab.safety,JFA,2026-12-14
+feedback,age_max,0.1,0,s,human decision 2026-12-14 (Lavish limits review): provisional (5 ticks at 50 Hz); lock to max(0.10 s; ~3x measured Ubuntu p99) in M1,JFA,2026-12-14
+motor,temperature_warn,75,0,degC,human decision 2026-12-14 (Lavish limits review): lowered from 80 degC to match 75/90/125 degC thermal ladder,JFA,2026-12-14
+motor,temperature_park_and_cool,90,0,degC,human decision 2026-12-14 (Lavish limits review): lowered from 110 degC; stop then Option 1 safe path to zero pose then torque_off and cool,JFA,2026-12-14
+motor,temperature_final,125,0,degC,human decision 2026-12-11 and confirmed 2026-12-14 (Lavish limits review): ~20 degC below RobStride 145 degC cut-out; emergency action = torque_off (not hold),JFA,2026-12-14
+motor,temperature_resume,60,0,degC,human decision 2026-12-14 (Lavish limits review): 30 degC cooling margin below 90 degC park-and-cool; requires explicit human confirmation (no auto-resume),JFA,2026-12-14
+fault,stop_behaviour,hold,0,hold|damp|torque_off,human decision 2026-12-14 (Lavish limits review): 2-layer fault response (Layer 1 hold last_commanded never live feedback; Layer 2 alert-only >60 s; Class A thermal Option 1 safe-path park; never auto-move on collision/stale CAN; 125 degC & 48 V E-stop = torque_off),JFA,2026-12-14
