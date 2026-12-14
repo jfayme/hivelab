@@ -58,3 +58,13 @@ motor,temperature_park_and_cool,90,0,degC,human decision 2026-12-14 (Lavish limi
 motor,temperature_final,125,0,degC,human decision 2026-12-11 and confirmed 2026-12-14 (Lavish limits review): ~20 degC below RobStride 145 degC cut-out; emergency action = torque_off (not hold),JFA,2026-12-14
 motor,temperature_resume,60,0,degC,human decision 2026-12-14 (Lavish limits review): 30 degC cooling margin below 90 degC park-and-cool; requires explicit human confirmation (no auto-resume),JFA,2026-12-14
 fault,stop_behaviour,hold,0,hold|damp|torque_off,human decision 2026-12-14 (Lavish limits review): 2-layer fault response (Layer 1 hold last_commanded never live feedback; Layer 2 alert-only >60 s; Class A thermal Option 1 safe-path park; never auto-move on collision/stale CAN; 125 degC & 48 V E-stop = torque_off),JFA,2026-12-14
+workspace,joint_z_min,0.08,0,m,human decision 2026-12-14: origins of joints 3-6 at least this far above the table (base origin),JFA,2026-12-14
+joint1,gravity_ff_max,12,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
+joint2,gravity_ff_max,16,0,N*m,human decision 2026-12-14 (Lavish limits check): cap on the Pinocchio gravity feed-forward; empty arm needs up to 14.2 N*m inside the workspace (12% margin); payload-sized caps deferred,JFA,2026-12-14
+joint3,gravity_ff_max,12,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
+joint4,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
+joint5,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
+joint6,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
+tracking,grace_s,0.10,0,s,human decision 2026-12-14 (Lavish limits check): a tracking error above joint_error_max must last this long (5 cycles at 50 Hz) to count as a fault,JFA,2026-12-14
+feedback,jump_max,0.05,0,rad,human decision 2026-12-14 (Lavish limits check): a joint reading that moves more than this in one cycle is implausible (largest real step 0.007 rad),JFA,2026-12-14
+park,z_clear,0.50,0,m,human decision 2026-12-14 (Lavish limits check): tool height for the safe park route (lift then move); reachable at every radius,JFA,2026-12-14
