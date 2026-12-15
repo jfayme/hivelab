@@ -1,0 +1,4 @@
+input,quantity,expected,tolerance,unit,source,verified_by,date
+joint2,gravity_torque_zero_pose,1.023,0.001,N*m,Yang-Ci/ReBot_Arm_DigitalTwin_RS@f1b95a6 README (zero pose; no payload; sign as Pinocchio g(q): torque the motor applies to hold the arm),JFA,2026-12-14
+joint3,gravity_torque_zero_pose,6.981,0.001,N*m,Yang-Ci/ReBot_Arm_DigitalTwin_RS@f1b95a6 README (zero pose; no payload; sign as Pinocchio g(q): torque the motor applies to hold the arm),JFA,2026-12-14
+joint4,gravity_torque_zero_pose,1.877,0.001,N*m,Yang-Ci/ReBot_Arm_DigitalTwin_RS@f1b95a6 README (zero pose; no payload; sign as Pinocchio g(q): torque the motor applies to hold the arm),JFA,2026-12-14
