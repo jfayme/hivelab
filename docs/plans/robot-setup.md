@@ -58,9 +58,9 @@ The repository is on branch `sci-robot-setup` (branched from `main` after commit
 
 **All resolved or moved by 2026-12-14:**
 1. Scope: this plan covers the environment and the bring-up; `foundation.md` is the M0/M1 plan and follows it. The rename landed in commit `e50a7bd`.
-2. Python 3.13 everywhere (`e50a7bd`). The Pinocchio pin is decided in `foundation.md` step 0.
+2. Python 3.13 everywhere (`e50a7bd`). The Pinocchio pin is decided in `foundation.md` Inc 1.
 3. Control computer: Windows for Phase A, Ubuntu 24.04 from 2026-12-14 (Phase B). Arm: IDs 1-7 online and zeroed (A3, A6, A7), gripper fitted and zeroed closed (K2). Stop behaviour: `fault,stop_behaviour = hold`, with torque off at 125 °C and from the physical 48 V E-stop (your decision, 2026-12-14). Wrist camera, leader arm and licence stay open in `foundation.md` section 1; setup does not need them.
-4. `robot_limits.csv` is filled (2026-12-14). `robot_geometry.csv` holds the joint signs; offsets and TCP checks come in `foundation.md` step 8a. `motorbridge` is in `refs/code/` at `7aabc98`. `reBot-DevArm` and `wrc` wait for survey decision C1; the meshes go to `data/` in `foundation.md` step 1.
+4. `robot_limits.csv` is filled (2026-12-14). `robot_geometry.csv` holds the joint signs; offsets and TCP checks come in `foundation.md` Gate 3. `motorbridge` is in `refs/code/` at `7aabc98`. `reBot-DevArm` and `wrc` wait for survey decision C1; the meshes go to `data/` in `foundation.md` Inc 2.
 
 The original questions, kept for the record:
 
@@ -124,7 +124,7 @@ IDs, parameters and zero are stored in the motors, so the OS that writes them do
 
 **D5. No powered motion in this plan.**
 Setup is done when IDs, parameters and zero are verified with torque off.
-- The first powered move happens later, through `hivelab.safety`, after you fill `robot_limits.csv` (`foundation.md` step 8b).
+- The first powered move happens later, through `hivelab.safety`, after you fill `robot_limits.csv` (`foundation.md` Inc 13).
 - Rejected: Studio's enable and motion controls, and Seeed's LeRobot examples. They have no limits from you and no collision check, and `safe_zero()` drives every joint to zero.
 
 **D6. We check the zero by reading position, never by moving to zero.**
@@ -278,7 +278,7 @@ Yes. The zero sets the joint-angle reference for everything that comes later: FK
 
 ## 6. Risks: what could silently give a wrong answer
 
-- **Zero set at the wrong pose.** Every joint angle would then carry a constant offset, and nothing would raise an error. Mitigations: the K2 pose comes from a named Seeed source, there is a photo, and `foundation.md` step 8a compares the real arm with the URDF in MeshCat. One open point: I have not confirmed that Seeed's zero pose is the URDF's q = 0. If it is not, the offsets go into `robot_geometry.csv`, not into the motors.
+- **Zero set at the wrong pose.** Every joint angle would then carry a constant offset, and nothing would raise an error. Mitigations: the K2 pose comes from a named Seeed source, there is a photo, and `foundation.md` Gate 3 compares the real arm with the URDF in MeshCat. One open point: I have not confirmed that Seeed's zero pose is the URDF's q = 0. If it is not, the offsets go into `robot_geometry.csv`, not into the motors.
 - **Zero not retained after power-off.** A7 tests exactly this.
 - **Position wrap.** A joint just below zero could read about 6.28 rad. The future safety gate would refuse it, but kinematics code would get it wrong. A7 step 3 tests this.
 - **Overwritten factory parameters with no record.** The A5 export before writing prevents it.

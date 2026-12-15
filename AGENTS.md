@@ -17,7 +17,7 @@ Can a low-cost, vision-guided workstation built around the Seeed reBot B601-RS a
 - Arm: reBot B601-RS, 6 revolute joints + a 1-motor gripper. RobStride RS06 on joints 1-3, RS00 on joints 4-6 and the gripper. CAN at 1 Mbit/s through a PCAN-USB adapter; motor IDs 1-7, host ID 0xFD; 48 V supply.
 - Motor SDK: `motorbridge` (pip; works in radians). Kinematics: Pinocchio from conda-forge (PyPI `pin` has no Windows wheels). Viewer: MeshCat. Tags: `pupil-apriltags`. Hand-eye: OpenCV.
 - Robot model: `ReBot_Arm_RS.urdf` from Seeed-Projects/reBot-DevArm, at the commit recorded next to the copy in `src/hivelab/assets/`. Tool frame: `gripper_end`. Meshes live in data/, not in git.
-- Control host: Windows 11 laptop (proposed in ADR-0002). Seeed's guides assume Ubuntu; motorbridge's Windows PCAN backend is marked experimental.
+- Control host: Ubuntu 24.04, native, for everything that talks to the arm (ADR-0002, decided 2026-12-14). The Windows 11 laptop is for offline development and simulation only; motorbridge's Windows PCAN backend is marked experimental.
 - LeRobot is used only for WP2 (datasets, SmolVLA). Its robot actions and observations are in degrees.
 - Seeed's joint limits disagree between the URDF, the wiki and the LeRobot plugin. None of them is a safety limit for this station.
 

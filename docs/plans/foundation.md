@@ -1,16 +1,44 @@
 # Plan: foundation and first milestone (M1, guarded joint move)
 
-Status: draft for approval, written by Claude on 2026-12-10, revised 2026-12-14 with your limits and safety decisions. No code until you approve.
-Branches: step 0 on `feat/setup`. Steps 1-7 on `sci-guarded-move`, because they set motion limits and stop behaviour.
-Gemini brief: skipped. This plan came straight out of the set-up session.
+Status: written by Claude on 2026-12-10; revised 2026-12-14 with your limits and safety decisions; revised 2026-12-15 to apply Gate 1 (Gemini's review and your decisions, section 1). Changes that Gate 1 did not cover are marked "new 2026-12-15" for your review. The step-by-step plan for section 8 comes next, in its own file.
+Branches: increment 1 on `feat/setup`. Increments 2-13 on `sci-guarded-move`, because they set motion limits and stop behaviour.
+Gemini brief: skipped; this plan came straight out of the set-up session. Gemini reviewed it at Gate 1 on 2026-12-15.
 
-## 1. Questions for you (please answer before approving)
+## 1. Decisions and open questions
 
-Answered so far: 1 (Ubuntu 24.04 from 2026-12-14; Windows was used for setup), 2 (assembled, IDs 1-7 online, zero set 2026-12-11, gripper fitted), 3 (a physical 48 V E-stop; stop behaviour decided 2026-12-14, see section 6). Still open: 4, 5, 6, 7, 8, 9.
+**Answered.**
+1. **Control computer:** Ubuntu 24.04, native, for everything that talks to the arm (ADR-0002, decided 2026-12-14). The Windows laptop is the offline development and simulation host.
+2. **Arm state:** assembled, motor IDs 1-7 online, zero set in MotorBridge Studio on 2026-12-11, gripper fitted.
+3. **Emergency stop:** a physical 48 V E-stop. Stop behaviour decided 2026-12-14 (section 6).
 
-1. **Control computer.** Will the arm run from the Windows ProArt laptop, or from a separate Ubuntu PC? Every Seeed guide assumes Ubuntu, and motorbridge marks its Windows PCAN backend as experimental. My recommendation: start on Windows, measure in M0, and keep an Ubuntu box as the fallback (ADR-0002).
-2. **Arm state.** Is the arm assembled, with motor IDs 1-7 online and zero already set in MotorBridge Studio? Which gripper is on it: Seeed's RS00 gripper or nothing yet?
-3. **Emergency stop.** What is fitted: Seeed's Bleeder Module, a mains switch, nothing? Cutting the 48 V supply will probably drop the arm: with torque off it can be moved by hand, so gravity will pull joints 2-3 down. We need to decide what "stop" means (reference value `fault,stop_behaviour`).
+**Gate 1 decisions (yours, 2026-12-15).**
+
+| ID | Decision | Where |
+|---|---|---|
+| H1 | An `ArmController` session (`hivelab/supervisor.py`) owns the torque lifecycle: states IDLE / MOVING / HOLDING / LATCHED, a hold watchdog, a signal flag, Class A park, Class B never moves, torque off at 125 °C, and a latch that only you clear, and only at or below 60 °C. | section 6; Inc 8b |
+| H2 | `feedback,jump_max` from 0.05 to a fixed 0.025 rad (your CSV edit, below); a 3-sample startup consensus before `enable()`; sequence numbers checked; measured speed over the true time between readings. | section 6; Inc 5, 10 |
+| H3 | The whole backend contract is fixed in Inc 3: `JointState` with per-motor age, sequence, torque, temperature and fault flags; `command_position(q_rad, dq_rad_s, tau_ff_nm)`; `StopBehaviour` and `FaultClass`; a `SimArm` fault injector in Inc 7. | Inc 3, 7 |
+| H4 | All offline increments first; then, on Ubuntu, the read-only backend and M0 at the arm (Gate 3) before any motor-write code. The old step 7 is split into a read-only `mirror` (Inc 9) and a powered `move-joints` (Inc 12). | section 8 |
+| Roadmap | 14 increments (1-13, with 8 split into 8a and 8b), each 30-90 min and about 80-150 lines, built by one model and tested by the other, with 5 gates where you approve. No calendar: a gate opens on its evidence, not on a date (your decision after Gate 1). | section 8 |
+| M4 | ADRs 0001-0006 written in Inc 1. `joint1,gravity_ff_max` stays 12 N·m. | section 5 |
+
+**Decided by Claude on your delegation (2026-12-15).**
+- With torque off, `MotorBridgeArm` reads the motors' active-report frames, not parameter 0x7019 (reasons in Inc 10).
+- Plausibility stays a fixed 0.025 rad. A threshold that grows with the time between readings was considered and is not justified (section 6).
+
+**Your action before Inc 5.** In `tests/known_answers/robot_limits.csv`, change `feedback,jump_max` from 0.05 to 0.025 rad on the sci- branch (source: your Gate 1 decision H2, 2026-12-15).
+
+**Open, needed before Inc 5 (new 2026-12-15).**
+
+10. **Threshold of the measured-speed watch.** The planner times each move so the binding joint peaks at exactly 0.35 rad/s. Measured speed is a finite difference of status-frame positions, which come in steps of 3.835e-4 rad (section 3): at 50 Hz that alone is ±0.019 rad/s, before timestamp jitter and any tracking overshoot. A correct move can therefore read about 0.37 rad/s at its peak and trip a watch set at 0.35. Options:
+    - (a) plan every move below the caps by a margin (a new row);
+    - (b) watch measured speed against its own, higher limit, for example a new row `feedback,speed_max`;
+    - (c) average measured speed over several cycles: less noise, but a fall is seen later.
+
+    My recommendation: (b). The gate already holds every commanded waypoint to 0.35 rad/s; the measured watch is there to catch a fall or a runaway, and it should not stop correct moves. The value is yours.
+
+**Open, not blocking M1.**
+
 4. **Wrist camera.** WP1 lists a RealSense D405; Figure 1 says D435. Which one? Their mounts and depth ranges differ.
 5. **Leader arm.** Do you have the reBot Arm 102 leader? The proposal generates demonstrations from scripted AprilTag/IK trajectories, so it is optional.
 6. **README sentence.** Keep the drafted question, or use one of the alternatives in section 9?
@@ -20,7 +48,7 @@ Answered so far: 1 (Ubuntu 24.04 from 2026-12-14; Windows was used for setup), 2
 
 ## 2. Goal
 
-Build the smallest complete path from a command to motion to a check: `move_joints(q_goal)` → safety gate → trajectory → arm backend → read back → settle check → run record. It must run entirely against a simulated arm, and also on the real arm under supervision.
+Build the smallest complete path from a command to motion to a check: `move_joints(q_goal)` → safety gate → trajectory → arm backend → read back → settle check → run record, run inside an `ArmController` session that owns the torque and decides what happens after a fault. It must run entirely against a simulated arm, and also on the real arm under supervision.
 
 Everything else in WP1-WP3 sits on this path. Vial transfer, dosing, AprilTag servoing, SmolVLA rollouts and the agent harness all end in joint commands that must pass the same gate.
 
@@ -51,152 +79,230 @@ Everything else in WP1-WP3 sits on this path. Vial transfer, dosing, AprilTag se
 - **Factory and template `canTimeout` = 0** on all motors (setup log, 2026-12-11). An enabled motor keeps its last command if the host goes silent.
 - **The LeRobot follower plugin is not safe as-is for a crowded deck.** Its README marks the RS variant "still being refined". `max_relative_target` defaults to `None`. `disconnect()` calls `safe_zero()`, which drives every joint back to zero with no collision check. `calibrate()` resets every motor's zero at the arm's current pose.
 - **`reBotArm_control_py`** (Seeed's Pinocchio SDK) requires Python <3.12 and has no LICENSE file. The wrc project found that it loads the URDF named in its global config, ignoring the hardware file passed in, so the wrong tool frame can load silently. We read it; we do not install it.
-- **motorbridge 0.6.1** has Windows wheels for Python 3.10-3.14. Its docs call the Windows PCAN backend experimental (`can0` maps to `PCAN_USBBUS1`). Since 0.6.0, `get_state_snapshot()` returns each motor's state with its age and a sequence number, which is what a fail-closed staleness check needs. MotorBridge Studio and the gateway must be closed before our code opens the bus, because they share host ID 0xFD.
+- **motorbridge 0.6.1** has Windows wheels for Python 3.10-3.14. Its docs call the Windows PCAN backend experimental (`can0` maps to `PCAN_USBBUS1`); on Ubuntu, `can0` is SocketCAN. Since 0.6.0, `get_state_snapshot()` returns each motor's state with its age and a sequence number, which is what a fail-closed staleness check needs. MotorBridge Studio and the gateway must be closed before our code opens the bus, because they share host ID 0xFD.
+- **How motorbridge gets RobStride feedback** (read in `refs/code/motorbridge`, 2026-12-15; new 2026-12-15):
+  - `get_state_snapshot()` is refreshed only by status frames: replies to MIT commands, or active-report frames (communication type 24). The sequence number advances only on those; the age is host monotonic time since the last one. Pings and parameter replies do not refresh it, and a background thread must poll the bus.
+  - RobStride has no one-shot status request (`request_feedback()` does nothing for RobStride; `bindings/python/README.md`). With torque off, fresh states come either from active report or from reading parameter 0x7019.
+  - A status frame carries position as a 16-bit integer over ±4π rad, a step of 3.835e-4 rad (`motor_vendors/robstride/src/protocol.rs`). The encoder grid seen in 0x7019 reads (3.835e-5 rad on RS00, 4.261e-5 rad on RS06) does not apply to it, and a frame that decodes to 0 rad is on its grid.
+  - The active-report period is the motor parameter EPScan_time (0x7026): 1 = 10 ms, +5 ms per step (description in the Studio parameter export). It reads 3 (20 ms) on J1 and J4-J6, and 0 on J2, J3 and J7, a value whose period is not documented (export of 2026-12-11).
+  - Seeed's real-time LeRobot follower switches active report on for every RobStride motor (`lerobot-robot-seeed-b601-rt`, `seeed_b601_rt_follower.py`).
+  - motorbridge clamps MIT position, speed, gains and torque to the motor's ranges without an error (`protocol.rs`). Our code must refuse out-of-range values before they reach it.
 - **Python 3.13 works for everything M1 needs.** LeRobot 0.7.x requires ≥3.12 and lists 3.13. motorbridge, pupil-apriltags and pyrealsense2 have cp313 Windows wheels. Pinocchio has win-64 py313 builds on conda-forge (3.9.0 and 4.0.0). The PyPI `pin` package has no Windows wheels at all.
 - **Gravity model (checked 2026-12-13).** Our URDF is byte-identical to the one in Seeed's SDK. Its masses were re-measured on a real RS arm on 2026-11-23 (`reBotArm_control_py` commit `f49e6b6`), and Seeed's real-arm configs apply no correction factor. Seeed's zero-pose gravity torques (J2 1.023, J3 6.981, J4 1.877 N·m, DigitalTwin README) were reproduced by an independent numpy calculation from our URDF on 2026-12-14.
 - **The motor's speed register is wrong.** Seeed's gravity calibration doc (`reBotArm_control_py/docs/gravity_calibration_rs_2026-07-17.md`) found that mechVel (0x701A) is off by 2.6-4.8× with an inconsistent sign. The gate's speed watch therefore computes speed from successive angles.
-- **Community code we reuse** (survey, 2026-12-13; licences and commits in `refs/README.md`): selecting joints 1-6 (step 1), a min-jerk cross-check (step 3), a fake motor bus for tests (step 6a), the enable-without-a-jump sequence (step 6b), dry-run-by-default CLI (step 7). Each copied file keeps its copyright line, licence and a source header.
-- **Prior art.** `TheMoonAstronaut/wrc` puts a VLM agent on a B601-RS. Every 50 Hz waypoint passes a fail-closed `SafetyHarness`, and the full stack runs on mocks. Its Reflex → Habit → LLM tiers are close to your System 1 gate. It is MIT-licensed and worth reading before steps 2 and 5.
+- **Community code we reuse** (survey, 2026-12-13; licences and commits in `refs/README.md`): selecting joints 1-6 (Inc 2), a min-jerk cross-check (Inc 6), a fake motor bus for tests (Inc 10), the enable-without-a-jump sequence (Inc 11), dry-run-by-default CLI (Inc 12). Each copied file keeps its copyright line, licence and a source header.
+- **Prior art.** `TheMoonAstronaut/wrc` puts a VLM agent on a B601-RS. Every 50 Hz waypoint passes a fail-closed `SafetyHarness`, and the full stack runs on mocks. Its Reflex → Habit → LLM tiers are close to your System 1 gate. It is MIT-licensed and worth reading before Inc 5 and Inc 8a.
 
 ## 4. Architecture options
 
-**A. Own thin control path; LeRobot only as a WP2 adapter (recommended)**
+**A. Own thin control path; LeRobot only as a WP2 adapter (recommended, approved at Gate 1)**
 
 ```
 harness (WP3)          Overseer, skill files, System 1 gate
 core scripts (WP1e)    vial_transfer, dose, wash, tool_swap
+session                ArmController: owns enable and torque off, runs commands, watches holds, escalates faults
 commands               move_joints (M1), move_tcp, gripper
-safety gate            limits, workspace, per-waypoint check, feedback watchdog
+safety gate            limits, workspace, per-waypoint check, feedback checks
 motion                 Pinocchio kinematics, min-jerk trajectories
 devices                ArmBackend (SimArm | MotorBridgeArm), pumps, hotplate, stirrer, cameras, telemetry
 ```
 
 One Python package, synchronous calls, and one safety choke point. Every device sits behind a small `Protocol` with a simulated implementation, so the full stack runs in tests. In WP2, a LeRobot `Robot` subclass calls our commands, and degree-to-radian conversion happens there and only there.
-- Pros: Windows-native; testable without the arm; we own units, zeroing and stop behaviour; few dependencies; easy for both agents to read.
+- Pros: the full stack runs offline on Windows or Linux against the simulated arm; we own units, zeroing and stop behaviour; few dependencies; easy for both agents to read.
 - Cons: we write our own wrapper around motorbridge (about 200 lines), repeating some Seeed work; the WP2 adapter is extra work.
 
 **B. LeRobot-centric: the Seeed follower plugin is the arm driver for everything**
 - Pros: fastest route to recorded datasets and SmolVLA; Seeed maintains the driver.
-- Cons: all the problems in section 3 (auto return-to-zero, zero reset, degrees, no step limit by default, RS variant unfinished); a 30 Hz action interface is a poor fit for precise dosing and servoing; core scripts inherit LeRobot's API churn (0.4 to 0.7 in one year); Windows untested.
+- Cons: all the problems in section 3 (auto return-to-zero, zero reset, degrees, no step limit by default, RS variant unfinished); a 30 Hz action interface is a poor fit for precise dosing and servoing; core scripts inherit LeRobot's API churn (0.4 to 0.7 in one year).
 
 **C. ROS 2 + MoveIt2 (Seeed provides an RS integration)**
 - Pros: collision-aware planning, TF, the standard ecosystem.
-- Cons: needs Ubuntu, so not the laptop; heavy build system and learning curve; goes against "Python only, keep it simple"; agents handle ROS builds poorly. Reasonable for the follow-on grant if we need collision planning.
+- Cons: heavy build system and learning curve; goes against "Python only, keep it simple"; agents handle ROS builds poorly.
 
-**Recommendation: A.** A process boundary (for example an MCP or ZMQ device server for the WP3 agent, as wrc does) can be added later over the same Protocols without rewriting anything.
+**Recommendation: A.** A process boundary (for example an MCP or ZMQ device server for the WP3 agent, as wrc does) can be added later over the same Protocols without rewriting anything. For the crowded deck (WP1d onwards) we stay in Python: Pinocchio with coal (already in conda-forge's build) for the whole-arm collision check, and `batchplan` (`refs/README.md`) as a candidate planner, rather than option C.
 
 ## 5. Decisions that deserve an ADR
+
+All six are written in Inc 1 (Gate 1, M4). Gemini drafts them from this plan; Claude reviews 0005 and 0006, and updates them if Inc 8b changes the design.
 
 | ADR | Decision | My proposal | Rejected alternatives |
 |---|---|---|---|
 | 0001 | Architecture | Option A | B, C (section 4) |
-| 0002 | Control host and OS | **Decided 2026-12-14: Ubuntu 24.04**, native (Windows was used for setup) | Windows laptop (experimental PCAN backend); WSL2 (USB-CAN passthrough is fragile) |
+| 0002 | Control host and OS | **Decided 2026-12-14: Ubuntu 24.04**, native, for everything that talks to the arm; Windows only for offline development and simulation | Windows laptop (experimental PCAN backend); WSL2 (USB-CAN passthrough is fragile) |
 | 0003 | Python and environments | Python 3.13; Pinocchio 3.9 from conda-forge (move to 4.0 once tested against Seeed's examples); LeRobot and torch in a separate `hivelab-vla` env for WP2 | 3.12 everywhere (Seeed's choice, but your template says 3.13 and nothing needs 3.12); one env with torch (heavy, and torch updates would touch the control path) |
 | 0004 | Units, frames, robot model | SI inside; `T_a_b`; DevArm URDF at `7faab15`; meshes in data/ | Degrees inside (Seeed's scripts mix degrees and radians); LeRobot's URDF copy |
-| 0005 | Safety architecture | One gate on every target and every waypoint; limits only from human-owned `tests/known_answers/robot_limits.csv`; zeroing and motor parameters human-only; no automatic return to zero | Limits in a YAML that agents can edit; relying on motor-side limits alone |
-| 0006 | Low-level control and stop behaviour | Stream MIT position targets at 50 Hz (confirmed 2026-12-14) with your gains, plus Pinocchio gravity feed-forward (decided 2026-12-14); the two-layer fault response in section 6 | Motor-side position profiles (PP/CSP mode with `vlim`): robust to PC timing jitter, but the gate cannot check the path between waypoints. This is the fallback if M0 shows too much jitter on Windows |
+| 0005 | Safety architecture | One gate on every target and every waypoint; limits only from human-owned `tests/known_answers/robot_limits.csv`; zeroing and stored motor parameters human-only; no automatic return to zero; an `ArmController` session owns enable and torque off. Remaining risk stated: if the process dies, the motors keep holding (section 6) | Limits in a YAML that agents can edit; relying on motor-side limits alone |
+| 0006 | Low-level control and stop behaviour | Stream MIT position and velocity targets at 50 Hz (confirmed 2026-12-14) with your gains, plus Pinocchio gravity feed-forward (decided 2026-12-14); feedback from status frames (MIT replies, and active report with torque off); the two-layer fault response in section 6 | Motor-side position profiles (PP/CSP mode with `vlim`): robust to PC timing jitter, but the gate cannot check the path between waypoints. This is the fallback if M0 or Inc 13 show too much jitter on Ubuntu |
 
 Later, not now: localisation and hand-eye (tag family and size, eye-in-hand vs eye-to-hand); simulator for VLA data (Pinocchio/MeshCat twin vs Seeed's MuJoCo model); device-driver pattern for pumps, hotplate and stirrer; run-log and dataset format; skill-file format for the harness.
 
 ## 6. Reference values needed
 
-The limits live only in `tests/known_answers/robot_limits.csv` (the template was merged into it and removed on 2026-12-14). The geometry template still sits next to this plan: fill it in and copy it to `tests/known_answers/`.
+The limits live only in `tests/known_answers/robot_limits.csv` (the template was merged into it and removed on 2026-12-14). `tests/known_answers/robot_geometry.csv` holds the six motor-to-URDF signs (2026-12-11); the offsets, the TCP positions and the height of the base above the table are added at Gate 3, from the template next to this plan.
 
-**`robot_limits.csv`: decided by you on 2026-12-11 and 2026-12-14.** All 69 rows are in `tests/known_answers/robot_limits.csv`, each with its reason in the `source` column. That file is the reference; this list says how the code uses each value. The ten rows marked **new row** were added on 2026-12-14.
+**`robot_limits.csv`: decided by you on 2026-12-11, 2026-12-14 and 2026-12-15.** All 69 rows are in `tests/known_answers/robot_limits.csv`, each with its reason in the `source` column. That file is the reference; this list says how the code uses each value. The ten rows marked **new row** were added on 2026-12-14. One row changes at Gate 1: `feedback,jump_max` (your edit, section 1).
 
 - **Joint ranges** (2026-12-11).
-- **Joint speed 0.35 rad/s and acceleration 0.50 rad/s² on every joint.** They are used three times: the trajectory is planned within them; every waypoint is checked against them; the **measured** speed is watched while moving, so an overspeed (arm falling, runaway) stops the motion. Measured speed comes from successive angles, never from register 0x701A (section 3).
-- **Tool speed 0.25 m/s** (ISO 10218-1 reduced speed). It is the binding limit for most multi-joint moves: with every joint at 0.35 rad/s the tool could reach 0.41 m/s (median) and up to 0.58 m/s. Step 3 therefore times each move by tool speed as well as joint speed.
+- **Joint speed 0.35 rad/s and acceleration 0.50 rad/s² on every joint.** They are used three times: the trajectory is planned within them; every waypoint is checked against them; the **measured** speed is watched while moving, so an overspeed (arm falling, runaway) stops the motion. Measured speed comes from successive angles over the true time between them, never from register 0x701A (section 3). The threshold of that watch is question 10.
+- **Tool speed 0.25 m/s** (ISO 10218-1 reduced speed). It is the binding limit for most multi-joint moves: with every joint at 0.35 rad/s the tool could reach 0.41 m/s (median) and up to 0.58 m/s. The trajectory therefore times each move by tool speed as well as joint speed.
 - **Workspace, checked on the tool point (`gripper_end`) only:** box x 0.05 to 0.53 m, y -0.50 to 0.50 m, z 0.10 to 0.65 m; horizontal reach at most 0.5278 m from the base axis; base keep-out radius 0.16 m. Tool only, because at the zero pose joints 4, 5 and 6 sit 0.03, 0.10 and 0.14 m from the base axis: a keep-out applied to them would refuse the park pose.
 - **Moving-joint floor** (**new row** `workspace,joint_z_min` = 0.08 m): the origins of joints 3-6 stay at least 0.08 m above the table. Heights are from the base origin, which is the bottom face of `base_link.STL`, so the table if the base sits directly on it. With the tool floor, this keeps every link above a clear table: over 7,450 random poses that pass all the checks, the lowest point of Seeed's collision meshes was 0.017 m. It does not protect labware; that needs the whole-arm check against a deck model (survey item A1, WP1d).
 - **Park pose:** the folded zero pose, all joints 0 rad.
-- **MIT gains:** kp 50/100/100/40/40/40 N·m/rad, kd 3/5/5/3/2/2 N·m·s/rad.
-- **Gravity compensation: yes, 100%.** Each cycle adds the feed-forward torque g(q) from Pinocchio, computed at the **commanded** q (not the measured q, so sensor noise does not enter the torque). It is capped per joint (**new rows** `jointN,gravity_ff_max`: 12/16/12/4/4/4 N·m; joint 2 raised from 12 to 16 on 2026-12-14). The gate never clamps: a goal or waypoint whose feed-forward exceeds a cap is refused before motion. Inside the workspace the empty arm needs at most 14.2 N·m on joint 2 (tool more than 0.31 m out), so 16 N·m leaves a 12% margin; the other joints need at most 7.3 (J3), 1.9 (J4), 0.6 (J5) and 0.04 N·m (J6), and J1 none. The cap only bounds the model's prediction, so it limits the harm of a wrong model, not the motor's load: whatever the model leaves out, the position term supplies by sagging. Separately, 6.3% of the passing poses need more than the RS06's rated 11 N·m on joint 2, so long holds there heat the motor; the temperature ladder covers this. Checks: sign and size in unit tests against Seeed's zero-pose torques, then a supervised static hold in M1.
+- **MIT gains:** kp 50/100/100/40/40/40 N·m/rad, kd 3/5/5/3/2/2 N·m·s/rad. Each command carries the trajectory's velocity as well as its position (Gate 1, H3): with a zero velocity target, the damping term would brake every move by kd × speed, up to 5 × 0.35 = 1.75 N·m on joints 2-3.
+- **Gravity compensation: yes, 100%.** Each cycle adds the feed-forward torque g(q) from Pinocchio, computed at the **commanded** q (not the measured q, so sensor noise does not enter the torque). It is capped per joint (**new rows** `jointN,gravity_ff_max`: 12/16/12/4/4/4 N·m; joint 2 raised from 12 to 16 on 2026-12-14; joint 1 kept at 12 at Gate 1). The gate never clamps: a goal or waypoint whose feed-forward exceeds a cap is refused before motion. Inside the workspace the empty arm needs at most 14.2 N·m on joint 2 (tool more than 0.31 m out), so 16 N·m leaves a 12% margin; the other joints need at most 7.3 (J3), 1.9 (J4), 0.6 (J5) and 0.04 N·m (J6), and J1 none. The cap only bounds the model's prediction, so it limits the harm of a wrong model, not the motor's load: whatever the model leaves out, the position term supplies by sagging. Separately, 6.3% of the passing poses need more than the RS06's rated 11 N·m on joint 2, so long holds there heat the motor; the temperature ladder covers this. Checks: sign and size in unit tests against Seeed's zero-pose torques, then the staged sign check and a supervised static hold in Inc 13.
   - **Payload is not modelled in M1** (sizing the caps for a load is deferred). An unmodelled load is held by the position term alone; with these gains, up to about 0.14 kg at the tool sags less than the 0.01 rad settle tolerance (J4 limits it). So M1 and early vial work stay under 0.14 kg at the tool. Heavier loads need a known mass per labware item, added to the model while gripped, and caps re-sized from a design payload (for 0.5 kg at the worst pose with a 1.15 margin: J2 19.5 N·m, the others unchanged; Lavish limits check, 2026-12-14).
-- **Settle tolerance 0.01 rad** (the static residual with gravity compensation is measured in M1).
+- **Settle tolerance 0.01 rad** (the static residual with gravity compensation is measured in Inc 13).
 - **Tracking error 0.10 rad**, counted as a fault only if it persists for a grace window (**new row** `tracking,grace_s` = 0.10 s, decided 2026-12-14: 5 cycles at 50 Hz).
-- **Feedback age 0.10 s**, provisional. M1 locks it to max(0.10 s, 3 × the 99th percentile measured on Ubuntu).
-- **Plausibility of each reading** (**new row** `feedback,jump_max` = 0.05 rad, decided 2026-12-14). A change between two consecutive readings larger than `jump_max` marks the reading as bad: it is counted and logged, never used, and two bad readings in a row stop motion as stale feedback. At 50 Hz and 0.35 rad/s a real joint moves at most 0.007 rad per cycle, so 0.05 rad is about 7 times the largest real step and still catches the bad reading seen on 2026-12-11 (0.5 rad, suggested earlier, would let through jumps 70 times larger than any real motion).
-- **Temperatures:** 75 °C warn; 90 °C park and cool; 125 °C **torque off** (its own action, not `fault,stop_behaviour`); resume only at or below 60 °C and only after your explicit confirmation, never automatically. The RobStride hardware cuts out at 145 °C. Open: whether the `t_mos` value motorbridge reads is the 145 °C winding sensor. In a chemistry lab, also compare with the lowest auto-ignition temperature of the solvents in use (see their SDS).
+- **Feedback age 0.10 s**, provisional, checked per motor. You lock it at Gate 3 to max(0.10 s, 3 × the 99th percentile) measured with torque off. Inc 13 stage 1 measures it again under powered streaming; if that gives a larger value, you raise the row before stage 3.
+- **Plausibility of each reading** (**new row** `feedback,jump_max`: 0.05 rad on 2026-12-14, **a fixed 0.025 rad from Gate 1**, your CSV edit pending). A change between two consecutive readings larger than `jump_max` marks the new reading bad: it is counted and logged, never used, and the next reading is compared with the last good one, with speed computed over the true time between them. Two bad readings in a row stop motion as stale feedback. A non-finite value is also bad. A sequence number that has not advanced means no new reading (the age check decides when that becomes stale); one that goes backwards is a fault.
+  - Why 0.025 rad: at 50 Hz and 0.35 rad/s a real joint moves at most 0.007 rad per cycle, so 0.025 is about 3.6 times that. The bad reading of 2026-12-11 was a jump of 0.0425 rad (J5 read 1.7e-18 rad while sitting at 0.0425 rad); the earlier 0.05 rad would have let it through.
+  - Assumption: a real joint moves more than 0.025 rad between two readings only if they are more than 71 ms apart at full speed (three or more lost replies in a row). That stops the arm labelled "implausible" instead of "stale": fail closed either way. A threshold that grows with the time between readings was considered and not adopted, because it would change only that label. Revisit if the M0 or Inc 13 logs show gaps over 71 ms.
+  - The same threshold bounds the 3-sample startup consensus: before `enable()`, three readings with distinct sequence numbers must agree within `jump_max`, so a single bad reading cannot become the first target.
+  - The encoder-grid check (section 11) applies only to 0x7019 parameter reads, which the control path does not use. Status frames are on their own 16-bit grid by construction (section 3), so it is not implemented.
+  - `hivelab mirror` shows these flags and never stops on them: a joint moved by hand easily moves more than 0.025 rad between readings.
+- **Temperatures:** 75 °C warn; 90 °C park and cool; 125 °C **torque off** (its own action, not `fault,stop_behaviour`); resume only at or below 60 °C and only after your explicit confirmation, never automatically (the LATCHED state below). The RobStride hardware cuts out at 145 °C. Open: whether the `t_mos` value motorbridge reads is the 145 °C winding sensor. In a chemistry lab, also compare with the lowest auto-ignition temperature of the solvents in use (see their SDS).
 - **Fault response, two layers:**
-  - Layer 1 (`fault,stop_behaviour = hold`): on any fault the gate holds the **last commanded** target, never one built from live feedback, so a spurious reading cannot move the arm.
-  - Layer 2 (supervisor):
-    1. Holding for more than 60 s raises an alert only; nothing moves on a timer.
-    2. Class A (temperature at 90 °C, with fresh feedback and no tracking or motor fault): the safe path to park below, then torque off, latched until you confirm.
+  - Layer 1 (`fault,stop_behaviour = hold`): on any fault the motion loop holds the **last commanded** target, never one built from live feedback, so a spurious reading cannot move the arm.
+  - Layer 2 (supervisor): the `ArmController` session (Gate 1, H1). It owns enable and torque off and runs every command. States: IDLE (torque off), MOVING, HOLDING (enabled, holding the last commanded target), LATCHED (torque off after a fault, until you clear it).
+    1. Holding for more than 60 s raises an alert only; nothing moves on a timer. While holding, the session keeps sending the last commanded target at 50 Hz, which keeps the feedback fresh, and keeps checking age, plausibility and temperature. A hold is never unwatched while the process runs.
+    2. Class A (temperature at 90 °C, with fresh feedback and no tracking or motor fault): the safe path to park below, then torque off, LATCHED.
     3. Class B (tracking error or collision, stale or corrupt feedback, a motor fault): hold and alert you; never move automatically.
-    4. Backstop for every fault: 125 °C, a failed safe park, or the physical 48 V E-stop means torque off. With torque off, joints 2-3 drop unless the arm is folded; you accepted this on 2026-12-14.
+    4. Backstop for every fault: 125 °C, a failed safe park, or the physical 48 V E-stop means torque off, LATCHED. With torque off, joints 2-3 drop unless the arm is folded; you accepted this on 2026-12-14.
+    5. Ctrl-C (and, on Ubuntu, SIGTERM and SIGHUP) only sets a flag. The 50 Hz loop sees it within one cycle and holds the last commanded target. The signal handler sends nothing to the motors.
+    6. LATCHED clears only on your explicit confirmation, and only when every motor reads at or below 60 °C (`motor,temperature_resume`).
+    7. Closing a session (new 2026-12-15): at the park pose, torque off; anywhere else, the session keeps holding and asks you to choose between parking (if the 41-point check passes) and torque off.
+  - **Remaining risk** (new 2026-12-15): if the process dies (crash, kill, the computer sleeping, the USB adapter unplugged), `canTimeout` = 0 leaves the enabled motors holding their last target indefinitely, with nothing watching temperature. The supervisor cannot cover this. In M1 your presence covers it; any hold you do not attend first needs `canTimeout` revisited (below).
 - **Safe path to park (Option 1, a fixed route):** lift straight up to `park,z_clear` (**new row** = 0.50 m, decided 2026-12-14), retract, rotate, fold to zero. 0.50 m is inside the tool box (z at most 0.65 m) and reachable at every radius of the workspace (the highest reachable tool point is above 0.70 m everywhere). Lifting straight up needs Cartesian moves (IK), so the route is built after M1.
 - **Park in M1, before IK (decided 2026-12-14):** the table is kept clear until IK exists. A Class A event parks by the direct joint-space path to the park pose (min-jerk timing only changes speed along that straight line), but only if `check_waypoint` passes the whole path, checked at 41 evenly spaced points before moving; otherwise it holds and alerts, like Class B. No limit is relaxed. Of 1,000 random paths from passing poses, 855 passed; the other 145 crossed the tool box floor (76), the x/y box (39), the keep-out (28) or the joint floor (2). None touched the table: the lowest collision-mesh point over 300 paths was 0.011 m. Self-collision and a hanging payload were not checked. Caveat for open vials (M2 onwards): folding tilts the tool.
-- **Motor `canTimeout` (0x7028) stays 0** (off) for supervised M1: an enabled motor keeps its last command if the host goes silent. It is a motor parameter that only you write, in Studio, so it is not a CSV row. Revisit after reading the RobStride manual and an empty-deck test.
+- **Motor `canTimeout` (0x7028) stays 0** (off) for supervised M1: an enabled motor keeps its last command if the host goes silent (the remaining risk above). It is a motor parameter that only you write, in Studio, so it is not a CSV row. Revisit after reading the RobStride manual and an empty-deck test, and before any hold you do not attend.
 - **Loop rate 50 Hz** (confirmed 2026-12-14; ADR-0006). A design constant, not a CSV row; the feedback-age and jump thresholds assume it.
 
-Still open, to be measured or read, never guessed: whether `t_mos` is the winding sensor (searched 2026-12-15: motorbridge reads it from the status frame as raw × 0.1 °C and its separate RobStride-MIT decoder calls the same field `winding_temp_c`, but no RobStride manual text was found to settle it, and the parameter dump has no temperature register; to be checked in practice in M0/M1 by watching how fast it rises under a static hold: a driver MOSFET typically heats within seconds, a winding over minutes); the gripper limits (torque, opening), to add to `robot_limits.csv` before any gripper work; the height of the base origin above the table (heights here assume the base sits on it), measured in step 8a; what the RobStride firmware does on `canTimeout`; the 99th-percentile feedback age on Ubuntu; the static settle residual with gravity compensation.
+Still open, to be measured or read, never guessed:
+- Whether `t_mos` is the winding sensor. Searched 2026-12-15: motorbridge reads it from the status frame as raw × 0.1 °C, and its separate RobStride-MIT decoder calls the same field `winding_temp_c`, but no RobStride manual text was found to settle it, and the parameter dump has no temperature register. Checked in practice in Inc 13 from how fast it rises under a static hold: a driver MOSFET typically heats within seconds, a winding over minutes.
+- The gripper limits (torque, opening), to add to `robot_limits.csv` before any gripper work.
+- The height of the base origin above the table (heights here assume the base sits on it), measured at Gate 3.
+- What the RobStride firmware does on `canTimeout`.
+- The 99th-percentile feedback age on Ubuntu, with torque off (Gate 3) and under powered streaming (Inc 13).
+- The static settle residual with gravity compensation (Inc 13).
+- Whether active report stays off after a power cycle, and its period on J2 and J3 (EPScan_time 0) (Gate 3; new 2026-12-15).
+- Whether status frames show the bad readings seen with 0x7019 (Gate 3; new 2026-12-15).
 
-`foundation_robot_geometry_TEMPLATE.csv`, measured in the read-only session (step 8a):
-- The motor-to-URDF sign and offset for each joint.
+`foundation_robot_geometry_TEMPLATE.csv` (next to this plan), filled at Gate 3 and copied into `tests/known_answers/robot_geometry.csv`:
+- The offset for each joint (the signs are already in the reference file).
 - TCP position at three or more joint configurations, measured on the arm (ruler or square, ±5 mm is enough) or hand-calculated from the URDF chain.
+- The height of the base origin above the table (a row to add).
 
 Later (WP1e and WP3): the gripper's open/closed positions and its maximum torque for 2 mL glass vials; vial dimensions; deck positions of fixed labware; syringe volumes, valve port maps and flow-rate limits per solvent; dosing tolerance (gravimetric); hotplate maximum temperature per solvent.
 
 ## 7. M1: definition and acceptance criteria
 
-**M0 (read-only bring-up, within M1).** Connect, read joint states with torque off, and mirror them in MeshCat. This checks CAN on Ubuntu, the sign map, the zero, and the URDF against reality. Nothing moves under power.
+**M0 (read-only bring-up, within M1; Gate 3).** On Ubuntu, connect, read joint states with torque off from the motors' active-report frames, and mirror them in MeshCat. This checks CAN on Ubuntu, the read path the gate will use, the sign map, the zero, and the URDF against reality. Nothing is enabled.
 
-**M1 accepted when:**
-1. All fast tests pass against `SimArm`, through the no-mistakes gate.
+**M1 accepted when (Gate 5):**
+1. All fast tests pass against `SimArm`, through the no-mistakes gate, including the fault drills: Class A park with a clear and with a blocked path, Class B never moves, 125 °C torque off, Ctrl-C hold, and a latch cleared only by you at or below 60 °C.
 2. Every out-of-limit goal and every unsafe trajectory is rejected before any command reaches the backend. The tests check the backend's command log is empty.
-3. Read-only on hardware: over 60 s of reading at 50 Hz on the control PC, the 99th-percentile feedback age is measured and `feedback,age_max` is locked to max(0.10 s, 3 × that value); the sign map is verified for all six joints; FK matches the measured TCP within your tolerance at three poses.
-4. Motion on hardware, with you present: a static hold first, in which the holding torque kp × (target − measured) matches the gravity model at three poses and a soft-gain hold drifts no more than `settle,joint_error_max` in 12 s (Seeed's float test); then 10 cycles of park → pose A → park, final error below `settle,joint_error_max`, no gate violations. Ctrl-C during a move holds the last commanded target (Layer 1).
+3. Read-only on hardware (Gate 3): over 60 s of reading, the feedback-age percentiles and the count of implausible readings are reported, and you lock `feedback,age_max` to max(0.10 s, 3 × the 99th percentile); the sign map is verified for all six joints; FK matches the measured TCP within your tolerance at three poses; active report, switched off, stays off after a power cycle.
+4. Motion on hardware, with you present (Inc 13):
+   - stage 1: enable without a jump, then joint 1 moves +0.1 rad from park; the feedback age is measured again while streaming;
+   - stage 2: the gravity feed-forward sign check (0, 50, then 100%); a static hold in which the holding torque kp × (target − measured) matches the gravity model at three poses; a soft-gain hold that drifts no more than `settle,joint_error_max` in 12 s (Seeed's float test); the `t_mos` heating rate logged during the holds;
+   - stage 3: 10 cycles of park → pose A → park, final error below `settle,joint_error_max`, no gate violations; Ctrl-C during a move holds the last commanded target (Layer 1).
 
 ## 8. Steps
 
-Each step is one commit of under about 100 lines. Tests are written by the other model, from the test description given here.
+Each increment is one commit of about 80-150 lines and 30-90 minutes, built by the model named first and tested by the other (agent-roles); expected values come only from you. A gate opens on its evidence, not on a date. The step-by-step plan for each increment comes in its own file.
 
-**0. [Gemini] Rename the template and set up the environment** (`feat/setup`)
-Rename `my_project` to `hivelab` in `src/`, `pyproject.toml` (`requires-python = ">=3.13"`), `environment.yml` (name `hivelab`) and `.no-mistakes.yaml`. Dependencies from conda-forge: python=3.13, numpy, pinocchio=3.9, pytest, hypothesis, ruff, pre-commit. From pip: `motorbridge==0.6.1`, `meshcat`, `-e .`. **Partly done 2026-12-11** (`e50a7bd`: rename, Python 3.13, motorbridge); still to add: pinocchio and meshcat. Conda-forge's Pinocchio is built with its collision library (coal), which the later whole-arm check needs.
-Test: the smoke test imports `hivelab`, `pinocchio` and `motorbridge`.
+### Phase 1: offline, simulated arm only (Windows or Ubuntu)
 
-**1. [Claude] Robot model**
-Copy `ReBot_Arm_RS.urdf` (commit `7faab15`) into `src/hivelab/assets/rebot_b601_rs/` with `SOURCE.md` (URL, commit, sha256) and the CERN-OHL-W-2.0 licence text. `hivelab/robot/model.py`: load the URDF without meshes; `JOINT_NAMES`; `fk_tcp(q_rad) -> T_base_tcp` for frame `gripper_end`; `joint_origins_m(q_rad) -> (6, 3)` for the moving-joint floor; `gravity_torque_nm(q_rad) -> (6,)` from Pinocchio's `computeGeneralizedGravity`, with gravity set explicitly as a named constant `GRAVITY_M_S2 = 9.81` (source: Pinocchio's default `Model.gravity981`; the known-answer torques were computed with it, with standard gravity 9.80665, J3 would come out at 6.978 N·m, 0.003 from the known answer and outside its 0.001 tolerance). Prior art: joint selection when the URDF also has finger joints, `rebot-phone-teleop@7ffc65c` `rebot_teleop/kinematics.py` (MIT).
-Tests (Gemini): FK against `tests/known_answers/robot_geometry.csv`; the rotation part of FK is orthonormal for random q; the file's sha256 matches `SOURCE.md`; wrong shape or NaN in `q_rad` raises; `gravity_torque_nm(0)` matches `tests/known_answers/robot_gravity.csv` (J2 1.023, J3 6.981, J4 1.877 N·m, tolerance 0.001), and the test names `GRAVITY_M_S2` and its source; a joint whose axis is vertical (J1 always, J5 at the zero pose) has zero gravity torque.
+**Inc 1. [Gemini] Environment, smoke test, ADRs** (`feat/setup`)
+Add `pinocchio=3.9` (conda-forge, win-64 and linux-64) and `meshcat` (pip) to `environment.yml`. The rename, Python 3.13 and motorbridge are already done (`e50a7bd`, 2026-12-11). Conda-forge's Pinocchio is built with its collision library (coal), which the later whole-arm check needs. Write ADRs 0001-0006 from sections 4-6 (section 5).
+Test: the smoke test imports `hivelab`, `pinocchio`, `motorbridge` and `meshcat`.
 
-**2. [Claude] Limits and safety gate**
-`hivelab/safety/limits.py` loads `robot_limits.csv` into a frozen dataclass and fails on any missing or blank row. `hivelab/safety/gate.py` provides `check_target(q)` (joint ranges; tool box, reach and keep-out on the tool point only; moving-joint floor on joints 3-6; gravity feed-forward within its caps), `check_waypoint(q_prev, q_next, dt_s)` (position, velocity and acceleration caps, tool speed, and `check_target`) and `check_state(state)` (feedback age, plausibility against `feedback,jump_max`, measured joint speed against the caps, and the temperature levels: warn, park-and-cool, final). Each raises `SafetyViolation` with a reason, and none ever clamps.
-Tests (Gemini): values just inside the limits pass and just outside raise; a missing row raises; NaN raises; the zero pose passes `check_target` (it would fail if the keep-out were applied to joints 4-6); a pose with the tool above the floor but joint 4 below it is refused; one bad reading is not used and two in a row raise.
+**Inc 2. [Claude; tests Gemini] Robot model**
+Copy `ReBot_Arm_RS.urdf` (commit `7faab15`) into `src/hivelab/assets/rebot_b601_rs/` with `SOURCE.md` (URL, commit, sha256) and the CERN-OHL-W-2.0 licence text. `hivelab/robot/model.py`: load the URDF without meshes; `JOINT_NAMES`; `fk_tcp(q_rad) -> T_base_tcp` for frame `gripper_end`; `joint_origins_m(q_rad) -> (6, 3)` for the moving-joint floor; `gravity_torque_nm(q_rad) -> (6,)` from Pinocchio's `computeGeneralizedGravity`, with gravity set explicitly as a named constant `GRAVITY_M_S2 = 9.81` (source: Pinocchio's default `Model.gravity981`; the known-answer torques were computed with it; with standard gravity 9.80665, J3 would come out at 6.978 N·m, 0.003 from the known answer and outside its 0.001 tolerance). Prior art: joint selection when the URDF also has finger joints, `rebot-phone-teleop@7ffc65c` `rebot_teleop/kinematics.py` (MIT).
+Tests (Gemini): FK against `tests/known_answers/robot_geometry.csv` once its TCP rows exist; the rotation part of FK is orthonormal for random q; the file's sha256 matches `SOURCE.md`; wrong shape or NaN in `q_rad` raises; `gravity_torque_nm(0)` matches `tests/known_answers/robot_gravity.csv` (J2 1.023, J3 6.981, J4 1.877 N·m, tolerance 0.001), and the test names `GRAVITY_M_S2` and its source; a joint whose axis is vertical (J1 always, J5 at the zero pose) has zero gravity torque.
 
-**3. [Claude] Trajectory**
-`hivelab/motion/trajectory.py`: a min-jerk joint trajectory. Its duration is the smallest T that satisfies both caps on every joint: peak velocity 1.875·|Δq|/T ≤ v_max and peak acceleration 5.774·|Δq|/T² ≤ a_max, and the tool-speed cap. Because the path's shape is fixed, every speed along it scales as 1/T, so the tool-speed duration is T_ref × (peak sampled tool speed at T_ref) / `tcp,speed_max`. It samples at a fixed `dt_s`. Prior art for the joint formula: `rebot-phone-teleop` `trajectory()`, as a cross-check only.
-Tests (Gemini): endpoints are exact; velocity is zero at both ends; sampled peak joint velocity, acceleration and tool speed stay within the caps; T is minimal (10% shorter breaks a cap).
+**Inc 3. [Claude; tests Gemini] Backend contract** (`hivelab/arm/backend.py`; Gate 1, H3)
+A frozen `JointState` with `q_rad`, `dq_rad_s`, `torque_nm`, `temp_c`, `age_s`, `seq` and `fault_flags`, each one value per motor (shape (6,)). `dq_rad_s` is filled by the backend from successive angles, never from the motor's speed field. The gate, not `JointState`, judges the values, so one bad reading can be counted rather than crash. `StopBehaviour` (HOLD, DAMP, TORQUE_OFF) and `FaultClass` (A, B, as in section 6). The `ArmBackend` Protocol: `read_state()`, `enable()`, `disable()`, `command_position(q_rad, dq_rad_s, tau_ff_nm)`, `stop(behaviour)`.
+Tests (Gemini): `JointState` refuses wrong shapes and cannot be modified.
 
-**4. [Claude interface, Gemini implementation] Arm backend and simulated arm**
-Interface, written by Claude in `hivelab/arm/backend.py`: a frozen `JointState(q_rad, dq_rad_s, age_s, temp_c)`, and `ArmBackend` with `read_state()`, `enable()`, `disable()`, `command_position(q_rad)` and `stop(behaviour)`.
-Implementation, by Gemini in `hivelab/arm/sim.py`: `SimArm`, a first-order tracking lag with a set time constant, feedback latency, a command log, and fault injection (stale feedback, refused enable, frozen joint).
+**Inc 4. [Claude; tests Gemini] Limits loader** (`hivelab/safety/limits.py`)
+Load `robot_limits.csv` into a frozen dataclass. Fail on a missing, blank, duplicate or unknown row: the loader checks the set of keys, not a row count, so gripper rows arrive together with the code that uses them. Record the file's SHA-256 for provenance.
+Tests (Gemini): each of those failures raises; the real file loads.
+
+**Inc 5. [Claude; tests Gemini] Safety gate** (`hivelab/safety/gate.py`; Gate 1, H2)
+- `check_target(q)`: joint ranges; tool box, reach and keep-out on the tool point only; moving-joint floor on joints 3-6; gravity feed-forward within its caps.
+- `check_waypoint(prev, next, dt_s)`: position, velocity and acceleration caps from consecutive commanded (q, dq), tool speed, and `check_target`.
+- `check_state(state, last_good_state)`: per-motor feedback age; sequence numbers (section 6); finite values; plausibility against `jump_max`; measured speed over the true time since the last good reading, against the threshold from question 10; temperature levels 75 / 90 / 125 °C; motor fault flags.
+
+Each raises a `SafetyViolation` that names its reason and its fault class; none ever clamps.
+Tests (Gemini): values just inside the limits pass and just outside raise; NaN raises; the zero pose passes `check_target` (it would fail if the keep-out were applied to joints 4-6); a pose with the tool above the floor but joint 4 below it is refused; a 0.042 rad jump is bad and a 0.020 rad step is not; one bad reading is not used and two in a row raise; after a skipped reading, speed uses the doubled interval; a sequence number that goes backwards raises.
+
+**Inc 6. [Claude; tests Gemini] Trajectory** (`hivelab/motion/trajectory.py`)
+A min-jerk joint trajectory sampled at 50 Hz, giving commanded (q, dq). Its duration is the smallest T that satisfies both caps on every joint: peak velocity 1.875·|Δq|/T ≤ v_max and peak acceleration 5.774·|Δq|/T² ≤ a_max, and the tool-speed cap. Because the path's shape is fixed, every speed along it scales as 1/T, so the tool-speed duration is T_ref × (peak sampled tool speed at T_ref) / `tcp,speed_max`. T is rounded up to whole cycles, so the sampled waypoints never fail the gate on rounding. Δq = 0 gives an empty trajectory. Prior art for the joint formula: `rebot-phone-teleop` `trajectory()`, as a cross-check only.
+Tests (Gemini): endpoints are exact; velocity is zero at both ends; every waypoint passes `check_waypoint`; T is minimal (one cycle shorter breaks a cap); Δq = 0 gives no waypoints.
+
+**Inc 7. [Gemini; tests Claude] Simulated arm and fault injector** (`hivelab/arm/sim.py`; Gate 1, H3)
+`SimArm`: a first-order tracking lag with a set time constant, feedback latency, sequence numbers, a command log, and injected faults: temperature reaching 75, 90 and 125 °C; one, and two consecutive, implausible readings; a motor fault flag; a jammed joint; stale feedback (the sequence stops); refused enable.
 Tests (Claude): the sim converges to the commanded target; each injected fault shows up in `read_state()`.
 
-**5. [Claude] `move_joints` command**
-`hivelab/commands.py`: read a fresh state → `check_state` → plan the trajectory → check every waypoint before moving → stream targets at 50 Hz. Each command carries the gravity feed-forward at the commanded q. On each cycle: feedback age, plausibility, tracking error (beyond the grace window), measured speed, temperature and `check_waypoint`. On any failure, or Ctrl-C, hold the last commanded target (Layer 1) and raise; the supervisor (Layer 2, section 6) decides what happens next and never moves the arm on a Class B fault. At 125 °C, torque off. At the park-and-cool level in M1, park by the direct joint path if every point of it passes `check_waypoint`, else hold and alert (section 6); the lift route comes after IK. Then the settle check with a timeout. Return a `RunRecord` and write a provenance file to `data/runs/` (git commit, sha256 of the limits file, timestamps, commanded and measured q).
-Tests (Gemini), with `SimArm`: the success path; an out-of-limit goal leaves the command log empty; stale feedback mid-move calls stop and raises; a tracking error calls stop; the provenance file contains the sha256 of the limits file.
+**Inc 8a. [Claude; tests Gemini] `move_joints` command** (`hivelab/commands.py`)
+Read a fresh state → `check_state` → plan the trajectory → `check_waypoint` on every waypoint before moving → stream (q, dq, gravity feed-forward at the commanded q) at 50 Hz. On each cycle: `check_state`, tracking error beyond the grace window, and `check_waypoint`. On any failure, or the Ctrl-C flag, hold the last commanded target (Layer 1) and raise a fault carrying its class; the session (Inc 8b) decides what happens next. Then the settle check with a timeout. Return a `RunRecord` and write a provenance file to `data/runs/`: git commit and whether the tree was dirty; SHA-256 of `robot_limits.csv`, `robot_geometry.csv` and the URDF; library versions; timestamps; commanded and measured q; counts of bad readings.
+Tests (Gemini), with `SimArm`: the success path; an out-of-limit goal leaves the command log empty; Δq = 0 sends nothing; stale feedback mid-move holds and raises; a tracking error longer than the grace window holds, a shorter one does not; the provenance file holds the three SHA-256 values.
 
-**6a. [Claude] `MotorBridgeArm`, read-only**
-Open the bus on `can0` (SocketCAN on Ubuntu); register RobStride motors 1-6 (rs-06 ×3, rs-00 ×3; the gripper is left out of M1); `read_state()` from `get_state_snapshot()`, with the sign and offset map from `robot_geometry.csv`. Joint speed is computed from successive angles; register 0x701A is not used (section 3). It never calls set-zero, ID or parameter writes. A guard test checks that. Prior art: the fake bus in `rebot-phone-teleop` `tests/test_driver.py` and `motorbridge@7aabc98` `bindings/python/tests/test_scan.py`.
-Tests (Gemini): a fake motorbridge object; the map is applied correctly in both directions; a stale snapshot raises; the forbidden methods are never called. A hardware test (marked `hardware`): read for 60 s with torque off and report feedback-age percentiles.
+**Inc 8b. [Claude; tests Gemini] `ArmController` session** (`hivelab/supervisor.py`; Gate 1, H1)
+The Layer 2 supervisor of section 6: the four states and their transitions, the hold watchdog, the signal flag, Class A park (41-point check, else hold and alert), Class B hold and alert, torque off at 125 °C, the latch, and closing a session.
+Tests (Gemini), as `SimArm` drills: Class A with a clear and with a blocked park path; Class B never moves; 125 °C goes to torque off and LATCHED; Ctrl-C mid-move holds; LATCHED refuses to clear above 60 °C or without your confirmation; a hold longer than 60 s alerts and moves nothing.
 
-**6b. [Claude] `MotorBridgeArm`, commands**
-`enable()` refuses if the measured q is outside the limits, and switches on without a jump: set MIT mode, read the arm, send the measured pose as the target, then enable (the sequence in `rebot-phone-teleop` `rebot_teleop/rs_arm.py` `enable()`). Add `command_position(q_rad, tau_ff_nm)` (MIT mode, gains from the limits file) and `stop(hold|damp|torque_off)`, where hold keeps the last commanded target.
-Tests (Gemini): with the fake object, the right MIT frames are sent; `enable()` with q out of limits raises; each stop behaviour maps to the right SDK call.
-
-**7. [Gemini] CLI and MeshCat mirror**
-`hivelab mirror` stays read-only: torque is never enabled; it shows live q in MeshCat (Pinocchio's own `MeshcatVisualizer`) and prints the TCP. `hivelab move-joints --to park|A` uses `SimArm` by default; `--hardware` needs a typed confirmation (pattern from `muse-qc-cell@f61668c` `muse_qc/bringup/first_move.py`). Drawing the limits in the mirror is survey item A5, still to decide.
-Tests (Claude): the default backend is the sim; `mirror` never calls `enable()`; `--hardware` without confirmation exits without moving.
-**Later extension, decided 2026-12-11 and postponed until steps 2 and 6a exist:** a live terminal safety monitor. Per joint it shows the angle against its limits, the speed, the temperature level and the feedback age, plus the gate's status. Two design constraints:
+**Inc 9. [Gemini; tests Claude] `hivelab mirror`**
+Read-only: never enables, never commands. Shows live q in MeshCat (Pinocchio's own `MeshcatVisualizer`), the TCP, temperatures, feedback age and plausibility flags. Runs on `SimArm` first, to preview pose A; `--hardware` is used from Gate 3. Drawing the limits in the mirror is survey item A5, still to decide.
+Tests (Claude): the default backend is the sim; `mirror` never calls `enable()` or `command_position()`.
+**Later extension, decided 2026-12-11 and postponed until Inc 5 and Inc 10 exist:** a live terminal safety monitor. Per joint it shows the angle against its limits, the speed, the temperature level and the feedback age, plus the gate's status. Design constraints:
 - It displays exactly the `JointState`, limits and checks that the gate uses, never its own motor reads or its own limits.
 - Only one process can own the CAN bus (host ID 0xFD). So during motion the monitor shows the state the controller publishes, and it never opens the bus itself.
 - Your interest, noted 2026-12-14: a read-only live telemetry dashboard (angles, torques, `t_mos`, feedback age, fault flags), fed by the same published state from the one `MotorBridgeArm` bus owner, for example beside `hivelab mirror`.
 
-**8. [You, attended] Hardware sessions**
-Before each session: the arm is clamped, the deck is empty, you are 1 m clear with the stop in reach, PCAN DIP switch on 120R, MotorBridge Studio closed.
-- (a) After 6a: run `hivelab mirror` with torque off. Move each joint by hand, record its sign and offset, measure the TCP at three poses, measure the height of the base origin above the table (every floor and box height assumes 0), and fill `robot_geometry.csv`. The signs were already measured during setup on 2026-12-11 by a torque-off direction check: all six joints are +1, see `docs/hardware/b601-bringup-log.md`. Here MeshCat confirms them visually. The offsets are 0 by construction, because the zero was set at the URDF zero pose with a spirit level. Their real size is what the TCP measurements test.
-- (b) After 7: a single slow move of joint 1 by +0.1 rad from park, then the static gravity hold, then the acceptance run (section 7).
+**Gate 2. Offline sign-off.** All fast tests, fault drills, Ruff and the no-mistakes gate pass on `SimArm`. Claude's sci-review of the gate, the trajectory, `move_joints` and the session. You approve a concrete, conservative pose A in MeshCat; it passes `check_target` and the 41-point park check.
+
+### Phase 2: Ubuntu, torque off
+
+Before Inc 10: create the environment on Ubuntu and run the offline tests there (Windows and Ubuntu must agree); complete `robot-setup.md` Phase B (B3, B4) and log it in `docs/hardware/b601-bringup-log.md`.
+
+**Inc 10. [Claude; tests Gemini] `MotorBridgeArm`, read-only** (`hivelab/arm/motorbridge.py`)
+Open the bus on `can0` (SocketCAN); register RobStride motors 1-6 (rs-06 ×3, rs-00 ×3; the gripper is left out of M1); a background thread polls the bus. Switch active report on for motors 1-6 when the bus is opened, and off when it is closed. `read_state()` from `get_state_snapshot()`, with the sign and offset map from `robot_geometry.csv`; speed from successive angles; the 3-sample startup consensus (section 6). It never calls set-zero, ID writes, parameter writes, storing parameters, mode changes or `enable()`; a guard test checks that. Prior art: the fake bus in `rebot-phone-teleop` `tests/test_driver.py` and `motorbridge@7aabc98` `bindings/python/tests/test_scan.py`.
+Why active report rather than polling 0x7019 (decided 2026-12-15, on your delegation):
+- It fills the same snapshot as the powered path, with the same frame format, decoder, sequence number and age. So M0 tests the read path the gate uses in M1, and there is one `read_state()`, not two.
+- It is a runtime command: it writes no parameter and nothing to flash, and its period comes from EPScan_time, which we read and never write. Seeed's real-time follower does the same.
+- To check at Gate 3: active report does not survive a power cycle, and what period J2 and J3 report at. If it persists, or you count it as a parameter write, we fall back to polling 0x7019, with the encoder-grid check.
+
+Tests (Gemini), with a fake motorbridge object: the map is applied correctly in both directions; a stale snapshot raises; the consensus refuses readings that disagree; the forbidden methods are never called. A hardware test (marked `hardware`): read for 60 s with torque off and report the feedback-age percentiles, the interval between frames per joint, and the count of implausible readings.
+
+**Gate 3. M0 at the arm, torque off, before any motor-write code.** Before each hardware session: the arm is clamped, the deck is empty, you are 1 m clear with the E-stop in reach, the PCAN DIP switch is on 120R, MotorBridge Studio is closed.
+- Run `hivelab mirror --hardware` and the 60 s read.
+- You confirm the six signs in MeshCat. They were measured during setup on 2026-12-11 by a torque-off direction check (all +1, `docs/hardware/b601-bringup-log.md`); here MeshCat confirms them visually.
+- You measure the TCP at three poses and the height of the base origin above the table (every floor and box height assumes 0), and add them to `robot_geometry.csv`. The offsets are 0 by construction, because the zero was set at the URDF zero pose with a spirit level; the TCP measurements test their real size.
+- You lock `feedback,age_max`.
+- Count the implausible readings on the status-frame path. At the rate seen with 0x7019 (1 in about 1900), 60 s of six motors at 50 Hz would show about nine.
+- Switch active report off, power-cycle, and confirm that no reports arrive.
+- You approve before any motor-write code is written.
+
+### Phase 3: Ubuntu, powered
+
+**Inc 11. [Claude; tests Gemini] `MotorBridgeArm`, commands**
+First, establish from the code the sign of the MIT torque term in motorbridge 0.6.1, against `rebot-phone-teleop` (Gate 1, M1). `enable()` refuses if the startup consensus fails or the measured q is outside the limits, and switches on without a jump: set MIT mode, read the arm, send the measured pose as the target, then enable (the sequence in `rebot-phone-teleop` `rebot_teleop/rs_arm.py` `enable()`). Setting MIT mode is a runtime write that is not stored. `command_position(q_rad, dq_rad_s, tau_ff_nm)` in MIT mode with the gains from the limits file; a value outside the motor's ranges raises before reaching motorbridge, which would clamp it silently (section 3). `stop(hold|damp|torque_off)`, where hold keeps the last commanded target. A feed-forward scale between 0 and 1, for the bring-up sign check only: it can only reduce the feed-forward, and it is written to the provenance file.
+Tests (Gemini), with the fake object: the right MIT frames are sent; `enable()` with q out of limits raises; each stop behaviour maps to the right SDK call; a scale outside 0-1 raises.
+
+**Inc 12. [Gemini; tests Claude] `hivelab move-joints`**
+Uses `SimArm` by default. `--hardware` prints the SHA-256 of the limits file and the bench checklist, and needs a typed confirmation (pattern from `muse-qc-cell@f61668c` `muse_qc/bringup/first_move.py`). Options `--nudge j1 0.1` and `--to park|A`.
+Tests (Claude): the default backend is the sim; `--hardware` without confirmation exits without enabling.
+
+**Gate 4. Go / no-go before power.** Claude's sci-review of Inc 11, in a session after Inc 11 is committed, not the one that wrote it. Your bench checklist: two 3-inch clamps, the deck empty, 1 m clear, the 48 V E-stop in hand, PCAN on 120R, Studio closed. Your typed GO.
+
+**Inc 13. [You + Claude, at the bench] M1 bring-up** (section 7, item 4)
+- Stage 1: enable without a jump; joint 1 +0.1 rad from park; feedback age measured again while streaming.
+- Stage 2: the gravity feed-forward sign check at 0, 50 and 100%, so that a flipped sign cannot double gravity. Change from Gate 1 (new 2026-12-15): the check is made at a pose off the hard stops and judged on the joints with the largest model torque, not on J2 at park. At the folded park pose the model gives J2 only 1.023 N·m (about 0.010 rad of sag at kp 100, the size of the settle tolerance), against J3 6.981 and J4 1.877 N·m (about 0.070 and 0.047 rad). Also, J2 and J3 read slightly below 0 at rest, so the folded arm may be sitting on its stops, which would hide the sag. Then the static hold at three poses, the 12 s soft-gain float test, and the `t_mos` heating rate logged during the holds.
+- Stage 3: 10 cycles of park → pose A → park; Ctrl-C during a move.
+
+**Gate 5. M1 accepted.** You inspect the provenance logs of the 10 cycles, the settle residuals (at most `settle,joint_error_max`) and the `t_mos` curve, then approve merging `sci-guarded-move` into `main`, which unlocks WP1.
 
 ## 9. README sentence: alternatives
 
@@ -212,16 +318,15 @@ Before each session: the arm is clamped, the deck is empty, you are 1 m clear wi
 
 ## 11. Risks
 
-- Python timing jitter at 50 Hz, now on Ubuntu. M0 measures it; the fallback is motor-side profiles (ADR-0006).
+- Python timing jitter at 50 Hz on Ubuntu. M0 and Inc 13 stage 1 measure it; the fallback is motor-side profiles (ADR-0006).
 - A torque loss drops the arm. Torque off happens only at 125 °C, after a failed safe park, or from the E-stop (section 6).
-- **A wrong gravity model pushes the arm.** The feed-forward caps bound the harm; the unit test against Seeed's zero-pose torques and the static hold in M1 check sign and size before any move.
-- **The feed-forward cap binds.** With joint 2 capped at 12 N·m, 3.2% of the poses that pass the other checks are refused; this is visible (a `SafetyViolation`), never a silent sag.
+- **The process dies while the motors hold** (new 2026-12-15). With `canTimeout` = 0 the motors keep their last target with nothing watching them. 6.3% of passing poses need more than J2's rated 11 N·m, so a long hold there heats it towards the RobStride 145 °C cut-out, where the arm drops. In M1 your presence covers this; revisit `canTimeout` before any hold you do not attend.
+- **A wrong gravity model pushes the arm.** The feed-forward caps bound the harm; the unit test against Seeed's zero-pose torques, then the staged sign check and the static hold in Inc 13, check sign and size before any move.
+- **The feed-forward cap binds.** With joint 2 capped at 16 N·m, none of the sampled poses inside the workspace needs more for the empty arm (at most 14.2 N·m); a modelled payload will need larger caps (section 6). A refusal is visible (a `SafetyViolation`), never a silent sag.
+- **The overspeed watch stops correct moves** (new 2026-12-15): question 10.
 - **A motor read can be wrong while reporting success.**
   - What happened: during setup, `motorbridge-cli robstride-read-param` returned 1.7e-18 rad for a joint sitting at 0.042 rad, with exit code 0. That was 1 in about 1900 reads (setup log).
-  - What it means for `read_state()` and the gate: never trust a single sample. Check every reading for plausibility:
-    - a change since the last sample larger than `feedback,jump_max` fails (section 6);
-    - a value off the encoder grid, or not finite, fails;
-    - an old or repeated snapshot sequence number fails.
-  - Any failure counts as stale feedback, so motion stops (fail closed).
-  - Still to check: whether the MIT feedback path (`get_state_snapshot`) shows the same fault.
+  - What it means for `read_state()` and the gate: never trust a single sample. Every reading is checked for plausibility against `feedback,jump_max`, for finite values and for its sequence number (section 6). Any failure counts towards stale feedback, so motion stops (fail closed).
+  - The encoder-grid test that exposed the bad reading works only on 0x7019 reads, not on the status frames the control path uses (section 3).
+  - Still to check, at Gate 3: whether status frames show the same fault.
 - Seeed's software changes fast (the LeRobot plugin, motorbridge 0.4 to 0.6 in months). We pin versions and read their code only from `refs/` at known commits.
