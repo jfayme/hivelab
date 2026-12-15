@@ -197,7 +197,7 @@ Within 70% of reach the sag is smaller, but not negligible. Confidence: medium, 
 - When gravity is corrected separately, the springs can be softer, which is safer in a collision.
 - `rebot_control` sends **no** gravity correction. `reBotArm_control_py`'s pose controller does.
 
-**Your decision.** Start from Seeed's common set, or from DigitalTwin's set if J1 sticks. Confirm on the arm with one slow joint at a time (foundation step 8b).
+**Your decision.** Start from Seeed's common set, or from DigitalTwin's set if J1 sticks. Confirm on the arm with one slow joint at a time (foundation Inc 13).
 
 **This also raises a design question for the foundation plan:** do we send a gravity correction (computed by Pinocchio, which we already use)?
 - **With it:** tight settle tolerances, and softer, safer gains.
