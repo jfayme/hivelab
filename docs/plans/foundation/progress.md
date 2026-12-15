@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-15
 - **Overall progress:** 0 / 14 increments complete (0%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 1 — Environment, smoke test, ADRs (`PLANNED`, sub-plan approved 2026-12-15; starts after `feat/foundation-gate1` is merged)
+- **Current focus:** Inc 1 — Environment, smoke test, ADRs (`PLANNED`, approved 2026-12-15; Gemini starts once `feat/foundation-gate1` is merged into `main`)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `feat/foundation-gate1` (plan docs); Inc 1 goes on `feat/setup`, Inc 2-13 on `sci-guarded-move`
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -42,10 +42,11 @@
 
 ### Gate 1 — Plan and architecture sign-off (`PASSED` · 2026-12-15)
 - **What was done:** Gemini reviewed `foundation.md`; you decided H1-H4, the roadmap and M4. Claude applied them to `foundation.md` and fixed references in `AGENTS.md`, `robot-setup.md` and `robot-limits-explained.md`.
-- **Commit / Branch:** on `feat/foundation-gate1` (to merge into `main` before Inc 1).
+- **Commit / Branch:** `090ae4a` on `feat/foundation-gate1`, merged into `main` as `d4b7e25`.
 - **Deviations / Notes for later steps:** sub-plans are written one increment ahead (plan-roadmap rule), so only Inc 1 has one.
 
 ### Inc 1 — Environment, smoke test, ADRs (`PLANNED` · 2026-12-15)
-- **What was done so far:** sub-plan written; you approved it on 2026-12-15.
-- **Remaining in this step:** merge `feat/foundation-gate1`, then Gemini builds on `feat/setup`; Claude reviews ADR-0005/0006 after the commit.
+- **Sub-plan:** [01-environment-adrs.md](./01-environment-adrs.md)
+- **Approved:** 2026-12-15 (rewritten the same day to the new sub-plan template, with a Handoff block; scope unchanged)
+- **Remaining in this step:** Gemini builds on `feat/setup` (plan-roadmap Mode 4); then Claude reviews ADR-0005 and ADR-0006.
 - **Blockers / Decisions needed:** none.
