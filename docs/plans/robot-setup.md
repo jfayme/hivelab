@@ -266,7 +266,7 @@ ip -br link show can0
 **B4. [You + Claude] Re-verify**
 Run the A0 checklist, then power on with the arm in the zero pose. Claude repeats the A3 scan and the A7 reads, using `--channel can0` on SocketCAN.
 
-**Check:** 7/7 motors, and every reading within K3 of the Windows readings.
+**Check:** 7/7 motors, and every reading within K3 of the Windows readings. Also confirm that J2 and J3, folded at rest, read at least -0.02 rad (their lower limits in `robot_limits.csv`): `enable()` refuses a measured pose outside the limits.
 
 **Record:** append a dated entry to the log and commit, after your go.
 
