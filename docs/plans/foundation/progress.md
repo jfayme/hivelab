@@ -3,11 +3,11 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-15
 - **Overall progress:** 0 / 14 increments complete (0%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 1 — Environment, smoke test, ADRs (`PLANNED`, approved 2026-12-15; Gemini starts once `feat/foundation-gate1` is merged into `main`)
+- **Current focus:** Inc 1 — Environment, smoke test, ADRs (`IN PROGRESS`; built and locally verified in `0dff0d7` on `feat/setup`, awaiting Claude's review of ADR-0005 and ADR-0006)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
-- **Active branch:** `feat/foundation-gate1` (plan docs); Inc 1 goes on `feat/setup`, Inc 2-13 on `sci-guarded-move`
+- **Active branch:** `feat/setup` (Inc 1); Inc 2-13 on `sci-guarded-move`
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
-- **Open before Inc 5:** question 10 (measured-speed threshold) and the `source`/`date` columns of `feedback,jump_max` in `robot_limits.csv` (value already 0.025, edit not yet committed)
+- **Open before Inc 5:** question 10 (measured-speed threshold); `feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`
 
 ## Gate Status
 
@@ -23,7 +23,7 @@
 
 | Step | Title | Phase | Owner (build / test) | Status | Sub-Plan | Commit | Verified |
 |---|---|---|---|---|---|---|---|
-| 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | PLANNED | [01-environment-adrs.md](./01-environment-adrs.md) | — | — |
+| 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | IN PROGRESS | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7` | `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` + pre-commit clean; awaiting Claude ADR-0005/0006 review |
 | 2 | Robot model | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -45,8 +45,12 @@
 - **Commit / Branch:** `090ae4a` on `feat/foundation-gate1`, merged into `main` as `d4b7e25`.
 - **Deviations / Notes for later steps:** sub-plans are written one increment ahead (plan-roadmap rule), so only Inc 1 has one.
 
-### Inc 1 — Environment, smoke test, ADRs (`PLANNED` · 2026-12-15)
+### Inc 1 — Environment, smoke test, ADRs (`IN PROGRESS` · 2026-12-15)
 - **Sub-plan:** [01-environment-adrs.md](./01-environment-adrs.md)
 - **Approved:** 2026-12-15 (rewritten the same day to the new sub-plan template, with a Handoff block; scope unchanged)
-- **Remaining in this step:** Gemini builds on `feat/setup` (plan-roadmap Mode 4); then Claude reviews ADR-0005 and ADR-0006.
+- **What was done:** Added `pinocchio=3.9` (conda-forge) and `meshcat` (pip) to `environment.yml` and updated `D:\Conda\envs\hivelab` (`--prune`); added `test_kinematics_imports` and `test_viewer_imports` to `tests/test_smoke.py`; wrote `docs/adr/0001-architecture.md` through `docs/adr/0006-low-level-control-and-stop-behaviour.md` from `foundation.md` sections 3-6 and added the index table in `docs/adr/README.md`.
+- **Commit / Branch:** `0dff0d7` on `feat/setup`
+- **Verification:** `python -c "import pinocchio, meshcat, motorbridge; print(pinocchio.__version__)"` printed `3.9.0`; `pytest -q -m "not slow and not hardware"` passed (`4 passed, 2 warnings in 2.97s`); `ruff check .` (`All checks passed!`) and `ruff format --check .` (`31 files already formatted`); pre-commit hooks on staged files all passed.
+- **Remaining in this step:** Claude reviews ADR-0005 and ADR-0006 on `feat/setup` against `foundation.md` section 6 (fixes go in a follow-up commit; mark `DONE` once review passes).
+- **Deviations / Notes for later steps:** None. Third-party deprecation warnings observed on import (`hppfcl` → `coal` inside Pinocchio 3.9; `zmq.eventloop.ioloop` inside `meshcat` 0.3.2); `numpy` resolved to 2.5.5 and `motorbridge==0.6.1` imports cleanly after `--prune`.
 - **Blockers / Decisions needed:** none.
