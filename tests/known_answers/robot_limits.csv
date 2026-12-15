@@ -66,5 +66,5 @@ joint4,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gr
 joint5,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
 joint6,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
 tracking,grace_s,0.10,0,s,human decision 2026-12-14 (Lavish limits check): a tracking error above joint_error_max must last this long (5 cycles at 50 Hz) to count as a fault,JFA,2026-12-14
-feedback,jump_max,0.025,0,rad,human decision 2026-12-15 (Lavish limits check): a joint reading that moves more than this in one cycle is implausible (largest real step 0.007 rad),JFA,2026-12-15
+feedback,jump_max,0.025,0,rad,human decision 2026-12-15 (Gate 1 H2): a joint reading that moves more than this in one cycle is implausible; catches the 0.0425 rad J5 bad reading of 2026-12-11 (largest real step 0.007 rad),JFA,2026-12-15
 park,z_clear,0.50,0,m,human decision 2026-12-14 (Lavish limits check): tool height for the safe park route (lift then move); reachable at every radius,JFA,2026-12-14
