@@ -2,8 +2,8 @@
 
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
-- **Overall progress:** 0 / 14 increments complete (0%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 1 — Environment, smoke test, ADRs (`BLOCKED`: ADR review passed 2026-12-16; Windows Smart App Control now blocks Pinocchio's DLLs, decision needed)
+- **Overall progress:** 1 / 14 increments complete (7%); Gate 1 passed 2026-12-15
+- **Current focus:** Inc 2 — Robot model (`NEXT UP`; sub-plan to write, plan-roadmap Mode 2)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -23,7 +23,7 @@
 
 | Step | Title | Phase | Owner (build / test) | Status | Sub-Plan | Commit | Verified |
 |---|---|---|---|---|---|---|---|
-| 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | BLOCKED | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7` | 2026-12-15: `pytest` 4 passed (Gemini). 2026-12-16 re-run: 1 failed, 3 passed (Smart App Control blocks `sdformat14.dll`); `ruff` clean |
+| 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
 | 2 | Robot model | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -45,7 +45,7 @@
 - **Commit / Branch:** `090ae4a` on `feat/foundation-gate1`, merged into `main` as `d4b7e25`.
 - **Deviations / Notes for later steps:** sub-plans are written one increment ahead (plan-roadmap rule), so only Inc 1 has one.
 
-### Inc 1 — Environment, smoke test, ADRs (`BLOCKED` · 2026-12-16)
+### Inc 1 — Environment, smoke test, ADRs (`DONE` · 2026-12-16)
 - **Sub-plan:** [01-environment-adrs.md](./01-environment-adrs.md)
 - **Approved:** 2026-12-15 (rewritten the same day to the new sub-plan template, with a Handoff block; scope unchanged)
 - **What was done:** Added `pinocchio=3.9` (conda-forge) and `meshcat` (pip) to `environment.yml` and updated `D:\Conda\envs\hivelab` (`--prune`); added `test_kinematics_imports` and `test_viewer_imports` to `tests/test_smoke.py`; wrote `docs/adr/0001-architecture.md` through `docs/adr/0006-low-level-control-and-stop-behaviour.md` from `foundation.md` sections 3-6 and added the index table in `docs/adr/README.md`.
@@ -53,6 +53,6 @@
 - **Verification:** `python -c "import pinocchio, meshcat, motorbridge; print(pinocchio.__version__)"` printed `3.9.0`; `pytest -q -m "not slow and not hardware"` passed (`4 passed, 2 warnings in 2.97s`); `ruff check .` (`All checks passed!`) and `ruff format --check .` (`31 files already formatted`); pre-commit hooks on staged files all passed.
 - **Review (Claude, 2026-12-16):** ADR-0005 and ADR-0006 checked against `foundation.md` sections 3-6 and `robot_limits.csv` (69 rows): every limit, gain, temperature and threshold matches. No blocker or major issue. Two wording fixes in the review commit: ADR-0006 now states the 2026-12-11 bad reading as "J5 read 1.7e-18 rad while sitting at 0.0425 rad"; ADR-0005 says the only *automatic* park is the Class A event (the human may still choose park at session close).
 - **Re-run (Claude, 2026-12-16):** `import pinocchio` fails: `DLL load failed ... An Application Control policy has blocked this file`. The Code Integrity log shows Smart App Control (state On) blocking `Library\bin\sdformat14.dll` and `octomap.dll` (and once `DLLs\pyexpat.pyd`) since 12:28 today; no blocks on 2026-12-15. `pytest -q -m "not slow and not hardware"`: 1 failed (`test_kinematics_imports`), 3 passed. `ruff check .` and `ruff format --check .` clean; `meshcat` and `motorbridge` import.
-- **Remaining in this step:** human decision on Smart App Control (turn it off, or move offline development to WSL2 or the Ubuntu host); then re-run the checks and mark `DONE`.
+- **Resolution (2026-12-16):** you turned Smart App Control off (state now `Off`). Re-run by Claude: `import pinocchio` prints `3.9.0`; `pytest -q -m "not slow and not hardware"`: 4 passed, 2 warnings; `ruff check .`: all checks passed; `ruff format --check .`: 31 files already formatted; `pre-commit run --all-files`: every hook passes except `protect-known-answers`, which by design fails whenever `tests/known_answers/` is in the file set (`--all-files` always includes it; on staged files it passes, as Inc 1 touches nothing there).
 - **Deviations / Notes for later steps:** None. Third-party deprecation warnings observed on import (`hppfcl` → `coal` inside Pinocchio 3.9; `zmq.eventloop.ioloop` inside `meshcat` 0.3.2); `numpy` resolved to 2.5.5 and `motorbridge==0.6.1` imports cleanly after `--prune`.
-- **Blockers / Decisions needed:** Smart App Control blocks unsigned conda DLLs by reputation, so the Windows environment passes one day and fails the next; this is a flaky environment, not a code fault.
+- **Blockers / Decisions needed:** none. Note for later steps: with Smart App Control on, Windows blocked unsigned conda DLLs by reputation (passed 2026-12-15, failed 2026-12-16); keep it off on this laptop, or expect the same failure after a reinstall.
