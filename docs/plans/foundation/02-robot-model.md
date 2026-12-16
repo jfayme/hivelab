@@ -93,6 +93,14 @@ Yes. Gravity feed-forward torques go to the motors (Inc 8a) and are checked agai
 - MINOR, mass test: resolved differently. The mass test is removed instead of adding a public helper used only by a test. The gravity known-answer test already fails if the finger mass is lost (shifts of 0.23-0.49 N·m against a 0.001 tolerance); reason added to §3.
 - MINOR, stale reference: fixed (§6 now says section 2).
 
+**Re-check** (2026-12-16, Gemini, `sci-review` sub-plan mode, verifying commit `198c258`):
+
+| Severity | Section | Issue | Why it matters | Suggested fix |
+|---|---|---|---|---|
+| — | All | All 4 findings from `5f2b935` closed (joint-order + consecutive-distance invariants cover every row of `joint_origins_m`, 0-indexed; J5 tolerance `1e-4 N·m` stated with URDF rounding reason; mass test cleanly dropped in favour of the gravity known-answer test; §6 reference fixed to §2). | No remaining scientific, unit, limit, fail-closed, test, or scope gaps. (Implementation note for tester: perturb `q_k` by a fixed non-zero step such as `0.2 rad` in the joint-order test rather than a shrinking random delta.) | None. |
+
+**Verdict: PASS** — Ready for human review and approval (including your §2 decision on TCP rows in `robot_geometry.csv`: now vs. Gate 3).
+
 ## 6. Risks
 - **A wrong tool frame loads silently.** wrc found that Seeed's SDK can load a different URDF than the one passed in; Pinocchio returns an out-of-range frame index for a missing name. Covered by the sha256 test, the existence checks, and loading only `URDF_PATH`.
 - **Model and tests agree but both are wrong.** Only the gravity test has an independent known answer today; the FK tests are invariants from the same URDF. A wrong joint offset or sign in the URDF itself would pass them. Closed by the TCP rows (section 2), the MeshCat check (Inc 9), and the measured TCP at Gate 3.
