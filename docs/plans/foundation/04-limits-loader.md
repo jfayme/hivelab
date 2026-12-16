@@ -74,7 +74,7 @@ class RobotLimits:
 def load_limits(path: Path = LIMITS_PATH) -> RobotLimits: ...
 ```
 
-Decisions beyond the Inc 4 card (**for your approval**):
+Decisions beyond the Inc 4 card (accepted by you on 2026-12-16, before the pre-check):
 - **D1. Named fields, not a dictionary keyed by row.** A misspelt field fails at once, in ruff and in the first test that touches it; a misspelt dictionary key fails only when that line runs, possibly mid-move. The units sit in the names. Rejected: `dict[(input, quantity)] -> float`.
 - **D2. The unit column is checked.** Each row's `unit` must equal its field's unit: `rad`, `rad/s`, `rad/s^2`, `m`, `m/s`, `N*m/rad`, `N*m*s/rad`, `N*m`, `s` or `degC`. On the `fault,stop_behaviour` row, the allowed set `hold|damp|torque_off` must equal `StopBehaviour`'s values. A row edited to degrees, or to N·m where N·m/rad belongs, is refused instead of read as radians. Rejected: ignoring the column, which is how a unit mix-up would pass silently.
 - **D3. The tolerance must be 0, and the provenance columns must be filled.** A limit is a bound, not a measured value, so a nonzero tolerance has no defined meaning: it is refused, not ignored. `source`, `verified_by` and `date` (ISO `YYYY-MM-DD`) must be filled on every row, so every limit the gate applies says who set it, when and why (`tests/known_answers/README.md`). Rejected: ignoring these columns.
