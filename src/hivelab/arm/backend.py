@@ -22,13 +22,35 @@ _FLOAT_FIELDS = ("q_rad", "torque_nm", "temp_c", "age_s")
 _INT_FIELDS = ("seq", "fault_flags")
 
 
-def _read_only_copy(name: str, values: object, integer: bool) -> np.ndarray:
-    """Return a read-only (6,) copy of one field of a reading; raise if it is malformed."""
+def checked_joint_array(name: str, values: object, *, integer: bool = False) -> np.ndarray:
+    """Return a copy of one value per joint, float64 (int64 if ``integer``); raise if malformed.
+
+    The one input check for per-joint arrays in hivelab. Finiteness and read-only are
+    left to the caller, because they differ: NaN marks an unseen motor in a
+    ``JointState``, is a refusal in the safety gate, and a ``ValueError`` elsewhere.
+
+    Parameters
+    ----------
+    name : str
+        Name of the argument or field, for the error message.
+    values : array_like
+        Six values, joints 1-6: integers or floats (only integers if ``integer``).
+    integer : bool
+        Require integer values and return int64, as for sequence numbers.
+
+    Raises
+    ------
+    TypeError
+        For bool, text, object or complex values, floats when ``integer`` is set, or
+        a dtype that cannot be cast safely (uint64 to int64, long double to float64).
+    ValueError
+        For any shape but (6,).
+    """
     array = np.asarray(values)
 
-    # NumPy would quietly turn True into 1.0 rad, or truncate a sequence number 3.7 to 3.
-    # So integer fields accept only integers, and float fields integers or floats.
-    # NumPy does not count bool as an integer type, so bool fails both checks.
+    # NumPy would quietly turn True into 1.0 rad, the string "0.5" into 0.5, or truncate
+    # a sequence number 3.7 to 3. So integer fields accept only integers, and float
+    # fields integers or floats. NumPy does not count bool as an integer type.
     is_integer = np.issubdtype(array.dtype, np.integer)
     is_float = np.issubdtype(array.dtype, np.floating)
     if integer and not is_integer:
@@ -38,12 +60,11 @@ def _read_only_copy(name: str, values: object, integer: bool) -> np.ndarray:
     if array.shape != (N_JOINTS,):
         raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
 
-    # astype always copies, so the caller's array and the reading stay independent.
+    # astype always copies, so the caller's array and the result stay independent.
     # "safe" casting decides by dtype, not by value: it refuses every uint64 array, even
-    # one holding 0-5, because some uint64 values would wrap to negative int64 numbers.
-    copy = array.astype(np.int64 if integer else np.float64, casting="safe")
-    copy.flags.writeable = False
-    return copy
+    # one holding 0-5, because some uint64 values would wrap to negative int64 numbers,
+    # and a long double (80-bit on Linux), which float64 would round.
+    return array.astype(np.int64 if integer else np.float64, casting="safe")
 
 
 @dataclass(frozen=True, eq=False)
@@ -96,10 +117,12 @@ class JointState:
         """Check every field and store read-only copies of the arrays."""
         # The dataclass is frozen, so the checked copies are stored with object.__setattr__.
         for name in _FLOAT_FIELDS:
-            copy = _read_only_copy(name, getattr(self, name), integer=False)
+            copy = checked_joint_array(name, getattr(self, name))
+            copy.flags.writeable = False
             object.__setattr__(self, name, copy)
         for name in _INT_FIELDS:
-            copy = _read_only_copy(name, getattr(self, name), integer=True)
+            copy = checked_joint_array(name, getattr(self, name), integer=True)
+            copy.flags.writeable = False
             object.__setattr__(self, name, copy)
 
         # The host clock is not a motor: a bad time is a backend bug, and it would turn

@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import pinocchio as pin
 
+from hivelab.arm.backend import checked_joint_array
+
 JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 TCP_FRAME = "gripper_end"
 
@@ -68,18 +70,7 @@ def _load_model() -> tuple[pin.Model, int]:
 
 def _checked_q(q_rad: np.ndarray) -> np.ndarray:
     """Return q_rad as a float array; raise unless it holds six finite real angles."""
-    q = np.asarray(q_rad)
-
-    # NumPy would quietly read True as 1.0 rad and the string "0.5" as 0.5 rad, so only
-    # integer or float input is accepted. NumPy does not count bool as an integer type.
-    is_integer = np.issubdtype(q.dtype, np.integer)
-    is_float = np.issubdtype(q.dtype, np.floating)
-    if not (is_integer or is_float):
-        raise TypeError(f"q_rad must hold real numbers, got dtype {q.dtype}")
-    q = q.astype(float)
-
-    if q.shape != (len(JOINT_NAMES),):
-        raise ValueError(f"q_rad must have shape ({len(JOINT_NAMES)},), got {q.shape}")
+    q = checked_joint_array("q_rad", q_rad)
     if not np.all(np.isfinite(q)):
         raise ValueError(f"q_rad must be finite, got {q}")
     return q

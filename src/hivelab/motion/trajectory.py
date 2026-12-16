@@ -15,7 +15,7 @@ import math
 
 import numpy as np
 
-from hivelab.arm.backend import N_JOINTS
+from hivelab.arm.backend import N_JOINTS, checked_joint_array
 from hivelab.safety.gate import tool_speed_m_s
 from hivelab.safety.limits import RobotLimits
 
@@ -31,23 +31,6 @@ _PEAK_ACCELERATION = 10 / math.sqrt(3)
 # rounding in its last digit can never land above an inclusive bound: 3.5e-10 rad/s
 # under 0.35 rad/s (D3). It can add one cycle to a move; it changes no limit.
 _JOINT_CAP_GUARD = 1e-9
-
-
-def _checked_angles(name: str, values: np.ndarray) -> np.ndarray:
-    """Return a float copy of six finite joint angles; raise if the call is malformed."""
-    array = np.asarray(values)
-
-    # NumPy would quietly read True as 1.0 and the string "0.5" as 0.5, so only integer
-    # or float input is accepted. NumPy does not count bool as an integer type.
-    is_integer = np.issubdtype(array.dtype, np.integer)
-    is_float = np.issubdtype(array.dtype, np.floating)
-    if not (is_integer or is_float):
-        raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}")
-    if array.shape != (N_JOINTS,):
-        raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must be finite, got {array}")
-    return array.astype(np.float64)
 
 
 def _profile(tau: np.ndarray) -> np.ndarray:
@@ -157,8 +140,12 @@ def min_jerk_trajectory(
     """
     if not isinstance(limits, RobotLimits):
         raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
-    q_start = _checked_angles("q_start_rad", q_start_rad)
-    q_goal = _checked_angles("q_goal_rad", q_goal_rad)
+    q_start = checked_joint_array("q_start_rad", q_start_rad)
+    q_goal = checked_joint_array("q_goal_rad", q_goal_rad)
+    # NaN or inf would make every duration NaN.
+    for name, angles in (("q_start_rad", q_start), ("q_goal_rad", q_goal)):
+        if not np.all(np.isfinite(angles)):
+            raise ValueError(f"{name} must be finite, got {angles}")
 
     # No move: no waypoint.
     if np.array_equal(q_start, q_goal):

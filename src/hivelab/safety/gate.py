@@ -28,7 +28,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from hivelab.arm.backend import N_JOINTS, FaultClass
+from hivelab.arm.backend import N_JOINTS, FaultClass, checked_joint_array
 from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
 from hivelab.safety.limits import RobotLimits
 
@@ -77,21 +77,6 @@ class SafetyViolation(Exception):
 def _text(value: float) -> str:
     """Shortest text that reads back as the same float, so a 1e-9 breach is visible."""
     return repr(float(value))
-
-
-def _checked_joint_array(name: str, values: np.ndarray) -> np.ndarray:
-    """Return a float copy of one value per joint; raise if the call is malformed."""
-    array = np.asarray(values)
-
-    # NumPy would quietly read True as 1.0 and the string "0.5" as 0.5, so only integer
-    # or float input is accepted. NumPy does not count bool as an integer type.
-    is_integer = np.issubdtype(array.dtype, np.integer)
-    is_float = np.issubdtype(array.dtype, np.floating)
-    if not (is_integer or is_float):
-        raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}")
-    if array.shape != (N_JOINTS,):
-        raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
-    return array.astype(np.float64)
 
 
 def _checked_dt(dt_s: float) -> float:
@@ -209,7 +194,7 @@ def check_target(q_rad: np.ndarray, limits: RobotLimits) -> None:
     """
     if not isinstance(limits, RobotLimits):
         raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
-    q = _checked_joint_array("q_rad", q_rad)
+    q = checked_joint_array("q_rad", q_rad)
     _refuse_non_finite({"q_rad": q})
     reasons = _target_reasons(q, limits)
     if reasons:
@@ -283,10 +268,10 @@ def check_waypoint(
     """
     if not isinstance(limits, RobotLimits):
         raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
-    q_prev = _checked_joint_array("q_prev_rad", q_prev_rad)
-    dq_prev = _checked_joint_array("dq_prev_rad_s", dq_prev_rad_s)
-    q_next = _checked_joint_array("q_next_rad", q_next_rad)
-    dq_next = _checked_joint_array("dq_next_rad_s", dq_next_rad_s)
+    q_prev = checked_joint_array("q_prev_rad", q_prev_rad)
+    dq_prev = checked_joint_array("dq_prev_rad_s", dq_prev_rad_s)
+    q_next = checked_joint_array("q_next_rad", q_next_rad)
+    dq_next = checked_joint_array("dq_next_rad_s", dq_next_rad_s)
     dt = _checked_dt(dt_s)
     _refuse_non_finite(
         {

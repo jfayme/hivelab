@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hivelab.arm.backend import N_JOINTS, StopBehaviour
+from hivelab.arm.backend import N_JOINTS, StopBehaviour, checked_joint_array
 
 # With the editable install of environment.yml ("-e ."), this module stays inside the
 # repository, three folders below its root (src/hivelab/safety/).
@@ -175,18 +175,11 @@ class RobotLimits:
     def __post_init__(self) -> None:
         """Check the types, store read-only copies, then check consistency."""
         # load_limits passes only checked floats, but a direct construction could pass
-        # anything: NumPy would quietly read True as 1.0 and the string "0.5" as 0.5. So
-        # only integer or float values are accepted (NumPy does not count bool as an
-        # integer). The dataclass is frozen, so values are stored with object.__setattr__.
+        # anything, so each per-joint field goes through the shared check (six integers
+        # or floats, never bool or text) and is stored as a read-only copy. The dataclass
+        # is frozen, so values are stored with object.__setattr__.
         for name in _PER_JOINT_FIELDS:
-            values = np.asarray(getattr(self, name))
-            is_integer = np.issubdtype(values.dtype, np.integer)
-            is_float = np.issubdtype(values.dtype, np.floating)
-            if not (is_integer or is_float):
-                raise TypeError(f"{name} must hold real numbers, got dtype {values.dtype}")
-            if values.shape != (N_JOINTS,):
-                raise ValueError(f"{name} must have shape ({N_JOINTS},), got {values.shape}")
-            array = values.astype(np.float64)  # astype copies, so the caller's array is free
+            array = checked_joint_array(name, getattr(self, name))
             array.flags.writeable = False
             object.__setattr__(self, name, array)
 
