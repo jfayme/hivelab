@@ -40,18 +40,15 @@ def test_joint_range_exact_bound_allowed_and_beyond_refused(
         check_target(q_exact, limits)
     except SafetyViolation as exc:
         assert exc.fault_class is FaultClass.REFUSED
-        assert not any(
-            "position_min_rad" in r or "position_max_rad" in r for r in exc.reasons
-        ), exc.reasons
+        assert not any("position_min_rad" in r or "position_max_rad" in r for r in exc.reasons)
 
     q_beyond = _zero_q()
     q_beyond[joint_idx] = bound_array[joint_idx] + (-eps if bound_kind == "min" else eps)
     with pytest.raises(SafetyViolation) as exc_info:
         check_target(q_beyond, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any(
-        f"joint{joint_idx + 1}" in r and bound_field in r for r in exc_info.value.reasons
-    ), exc_info.value.reasons
+    reasons = exc_info.value.reasons
+    assert any(f"joint{joint_idx + 1}" in r and bound_field in r for r in reasons), reasons
 
 
 def test_tool_box_bounds_at_zero_pose_and_1e9_beyond() -> None:
@@ -169,9 +166,8 @@ def test_seeded_pose_with_tool_valid_and_joint4_below_floor_is_refused() -> None
     with pytest.raises(SafetyViolation) as exc_info:
         check_target(found_q, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any(
-        "joint4" in r and "workspace_joint_z_min_m" in r for r in exc_info.value.reasons
-    ), exc_info.value.reasons
+    reasons = exc_info.value.reasons
+    assert any("joint4" in r and "workspace_joint_z_min_m" in r for r in reasons), reasons
 
 
 def test_check_waypoint_hold_passes() -> None:
@@ -224,9 +220,8 @@ def test_check_waypoint_step_speed_boundary() -> None:
     with pytest.raises(SafetyViolation) as exc_info:
         check_waypoint(q_prev, dq_zero, q_over, dq_zero, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any(
-        "step speed" in r and "velocity_max_rad_s" in r for r in exc_info.value.reasons
-    ), exc_info.value.reasons
+    reasons = exc_info.value.reasons
+    assert any("step speed" in r and "velocity_max_rad_s" in r for r in reasons), reasons
 
 
 def test_check_waypoint_acceleration_boundary() -> None:
@@ -272,9 +267,8 @@ def test_check_waypoint_tool_speed_boundary() -> None:
     with pytest.raises(SafetyViolation) as exc_info:
         check_waypoint(q_prev, dq, q_next, dq, dt_s, limits_over)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any(
-        "tool speed" in r and "tcp_speed_max_m_s" in r for r in exc_info.value.reasons
-    ), exc_info.value.reasons
+    reasons = exc_info.value.reasons
+    assert any("tool speed" in r and "tcp_speed_max_m_s" in r for r in reasons), reasons
 
 
 @pytest.mark.parametrize("theta_rad", [0.005, 0.2, -0.15])
