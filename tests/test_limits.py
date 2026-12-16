@@ -339,6 +339,35 @@ def test_d4_temperature_order_broken_raises_naming_fields(tmp_path: Path) -> Non
         load_limits(path)
 
 
+def test_d4_keepout_not_below_reach_raises_naming_fields(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "workspace", "base_keepout_radius")][2] = "0.60"
+    path = _write_csv(tmp_path / "bad_keepout.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"workspace_base_keepout_radius_m.*workspace_reach_max_m"):
+        load_limits(path)
+
+
+def test_d4_park_z_clear_outside_z_range_raises_naming_field(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "park", "z_clear")][2] = "0.70"
+    path = _write_csv(tmp_path / "bad_park_z.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"park_z_clear_m"):
+        load_limits(path)
+
+
+def test_d4_settle_not_below_tracking_raises_naming_fields(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "settle", "joint_error_max")][2] = "0.10"
+    path = _write_csv(tmp_path / "bad_settle.csv", header, rows)
+
+    with pytest.raises(
+        ValueError, match=r"settle_joint_error_max_rad.*tracking_joint_error_max_rad"
+    ):
+        load_limits(path)
+
+
 def test_direct_construction_enforces_d4_contradictions() -> None:
     base = load_limits()
 
