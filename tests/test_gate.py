@@ -123,18 +123,20 @@ def test_joint_floor_and_gravity_cap_at_zero_pose_and_1e9_beyond() -> None:
     assert exc_info.value.fault_class is FaultClass.REFUSED
     assert any("workspace_joint_z_min_m" in r for r in exc_info.value.reasons)
 
-    # Gravity feed-forward cap on J3 (nonzero gravity at the zero pose).
+    # Gravity feed-forward cap on J3 (positive) and J6 (negative at zero pose).
     tau_zero = gravity_torque_nm(q_zero)
-    cap_at = limits.gravity_ff_max_nm.copy()
-    cap_at[2] = abs(float(tau_zero[2]))
-    check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_at))
+    for joint_idx, joint_name in [(2, "joint3"), (5, "joint6")]:
+        cap_at = limits.gravity_ff_max_nm.copy()
+        cap_at[joint_idx] = abs(float(tau_zero[joint_idx]))
+        check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_at))
 
-    cap_beyond = limits.gravity_ff_max_nm.copy()
-    cap_beyond[2] = abs(float(tau_zero[2])) - eps
-    with pytest.raises(SafetyViolation) as exc_info:
-        check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_beyond))
-    assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any("joint3" in r and "gravity_ff_max_nm" in r for r in exc_info.value.reasons)
+        cap_beyond = limits.gravity_ff_max_nm.copy()
+        cap_beyond[joint_idx] = abs(float(tau_zero[joint_idx])) - eps
+        with pytest.raises(SafetyViolation) as exc_info:
+            check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_beyond))
+        assert exc_info.value.fault_class is FaultClass.REFUSED
+        reasons = exc_info.value.reasons
+        assert any(joint_name in r and "gravity_ff_max_nm" in r for r in reasons), reasons
 
 
 def test_seeded_pose_with_tool_valid_and_joint4_below_floor_is_refused() -> None:
@@ -177,7 +179,8 @@ def test_check_waypoint_hold_passes() -> None:
     check_waypoint(q_zero, dq_zero, q_zero, dq_zero, 0.02, limits)
 
 
-def test_check_waypoint_commanded_speed_boundary() -> None:
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_check_waypoint_commanded_speed_boundary(sign: float) -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
@@ -185,23 +188,23 @@ def test_check_waypoint_commanded_speed_boundary() -> None:
 
     q_zero = _zero_q()
     dq_prev = _zero_q()
-    dq_prev[0] = v_cap
+    dq_prev[0] = sign * v_cap
 
     dq_at = _zero_q()
-    dq_at[0] = v_cap
+    dq_at[0] = sign * v_cap
     check_waypoint(q_zero, dq_prev, q_zero, dq_at, dt_s, limits)
 
     dq_over = _zero_q()
-    dq_over[0] = v_cap + eps
+    dq_over[0] = sign * (v_cap + eps)
     with pytest.raises(SafetyViolation) as exc_info:
         check_waypoint(q_zero, dq_prev, q_zero, dq_over, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any(
-        "commanded speed" in r and "velocity_max_rad_s" in r for r in exc_info.value.reasons
-    ), exc_info.value.reasons
+    reasons = exc_info.value.reasons
+    assert any("commanded speed" in r and "velocity_max_rad_s" in r for r in reasons), reasons
 
 
-def test_check_waypoint_step_speed_boundary() -> None:
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_check_waypoint_step_speed_boundary(sign: float) -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
@@ -212,11 +215,11 @@ def test_check_waypoint_step_speed_boundary() -> None:
 
     # Keep step speed at v_cap with dq = 0 (acceleration = 0, tool speed < tcp_speed_max).
     q_at = _zero_q()
-    q_at[0] = v_cap * dt_s
+    q_at[0] = sign * v_cap * dt_s
     check_waypoint(q_prev, dq_zero, q_at, dq_zero, dt_s, limits)
 
     q_over = _zero_q()
-    q_over[0] = (v_cap + eps) * dt_s
+    q_over[0] = sign * (v_cap + eps) * dt_s
     with pytest.raises(SafetyViolation) as exc_info:
         check_waypoint(q_prev, dq_zero, q_over, dq_zero, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
@@ -224,7 +227,8 @@ def test_check_waypoint_step_speed_boundary() -> None:
     assert any("step speed" in r and "velocity_max_rad_s" in r for r in reasons), reasons
 
 
-def test_check_waypoint_acceleration_boundary() -> None:
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_check_waypoint_acceleration_boundary(sign: float) -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
@@ -234,17 +238,16 @@ def test_check_waypoint_acceleration_boundary() -> None:
     dq_prev = _zero_q()
 
     dq_at = _zero_q()
-    dq_at[0] = a_cap * dt_s
+    dq_at[0] = sign * a_cap * dt_s
     check_waypoint(q_zero, dq_prev, q_zero, dq_at, dt_s, limits)
 
     dq_over = _zero_q()
-    dq_over[0] = (a_cap + eps) * dt_s
+    dq_over[0] = sign * (a_cap + eps) * dt_s
     with pytest.raises(SafetyViolation) as exc_info:
         check_waypoint(q_zero, dq_prev, q_zero, dq_over, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any(
-        "acceleration" in r and "acceleration_max_rad_s2" in r for r in exc_info.value.reasons
-    ), exc_info.value.reasons
+    reasons = exc_info.value.reasons
+    assert any("acceleration" in r and "acceleration_max_rad_s2" in r for r in reasons), reasons
 
 
 def test_check_waypoint_tool_speed_boundary() -> None:
@@ -313,10 +316,28 @@ def test_multiple_violations_are_aggregated_into_one_error() -> None:
 
 
 def test_safety_violation_validates_reasons_and_fault_class() -> None:
-    with pytest.raises(ValueError):
-        SafetyViolation([], FaultClass.REFUSED)
+    for bad_empty in ([], [""], ["ok", "   "]):
+        with pytest.raises(ValueError):
+            SafetyViolation(bad_empty, FaultClass.REFUSED)
+    for bad_reasons in ("stale feedback", b"stale", ["ok", 3]):
+        with pytest.raises(TypeError):
+            SafetyViolation(bad_reasons, FaultClass.REFUSED)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         SafetyViolation(["bad"], "refused")  # type: ignore[arg-type]
+
+    for valid_reasons in (("one", "two"), ["one", "two"], (r for r in ("one", "two"))):
+        exc = SafetyViolation(valid_reasons, FaultClass.REFUSED)
+        assert exc.reasons == ("one", "two")
+        assert exc.fault_class is FaultClass.REFUSED
+
+
+@pytest.mark.parametrize("bad_limits", [None, {"velocity_max_rad_s": 0.35}])
+def test_non_robot_limits_raises_type_error(bad_limits: object) -> None:
+    q_ok = _zero_q()
+    with pytest.raises(TypeError):
+        check_target(q_ok, bad_limits)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        check_waypoint(q_ok, q_ok, q_ok, q_ok, 0.02, bad_limits)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad_val", [np.nan, np.inf, -np.inf])

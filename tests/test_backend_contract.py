@@ -13,6 +13,7 @@ from hivelab.arm.backend import (
     FaultClass,
     JointState,
     StopBehaviour,
+    checked_joint_array,
 )
 
 _KNOWN_ANSWERS_DIR = Path(__file__).resolve().parent / "known_answers"
@@ -258,3 +259,69 @@ def test_arm_backend_protocol_runtime_check() -> None:
 
     assert isinstance(CompleteBackend(), ArmBackend)
     assert not isinstance(MissingStopBackend(), ArmBackend)
+
+
+def test_checked_joint_array_copies_and_returns_writeable_float64() -> None:
+    int_list = [0, 1, 2, 3, 4, 5]
+    from_list = checked_joint_array("q_rad", int_list)
+    assert from_list.dtype == np.float64
+    assert from_list.shape == (N_JOINTS,)
+    assert from_list.flags.writeable is True
+    int_list[0] = 99
+    np.testing.assert_array_equal(from_list, np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+
+    float_arr = np.array([0.5, -0.5, 1.0, -1.0, 0.25, -0.25], dtype=np.float32)
+    from_float = checked_joint_array("q_rad", float_arr)
+    assert from_float.dtype == np.float64
+    assert from_float.flags.writeable is True
+    float_arr[0] = 99.0
+    assert from_float[0] == 0.5
+
+
+def test_checked_joint_array_integer_mode() -> None:
+    seq_in = np.array([1, 2, 3, 4, 5, 6], dtype=np.int32)
+    seq_out = checked_joint_array("seq", seq_in, integer=True)
+    assert seq_out.dtype == np.int64
+    assert seq_out.flags.writeable is True
+    seq_in[0] = 99
+    assert seq_out[0] == 1
+
+    for bad in (
+        np.zeros(N_JOINTS, dtype=float),
+        np.arange(N_JOINTS, dtype=np.uint64),
+        np.array([True, False, True, False, True, False], dtype=bool),
+    ):
+        with pytest.raises(TypeError):
+            checked_joint_array("seq", bad, integer=True)
+
+
+@pytest.mark.parametrize(
+    "bad_values",
+    [
+        np.array([True] * N_JOINTS, dtype=bool),
+        [True] * N_JOINTS,
+        ["0.0"] * N_JOINTS,
+        np.array([1, 2, 3, 4, 5, None], dtype=object),
+        np.zeros(N_JOINTS, dtype=np.complex128),
+    ],
+)
+def test_checked_joint_array_rejects_invalid_dtypes(bad_values: object) -> None:
+    with pytest.raises(TypeError):
+        checked_joint_array("q_rad", bad_values)
+
+
+@pytest.mark.parametrize("bad_shape", [(5,), (6, 1), ()])
+def test_checked_joint_array_rejects_wrong_shapes(bad_shape: tuple[int, ...]) -> None:
+    bad = np.zeros(bad_shape, dtype=float)
+    with pytest.raises(ValueError):
+        checked_joint_array("q_rad", bad)
+
+
+@pytest.mark.skipif(
+    np.dtype(np.longdouble) == np.dtype(np.float64),
+    reason="np.longdouble equals float64 on this platform",
+)
+def test_checked_joint_array_rejects_longdouble_when_wider_than_float64() -> None:
+    wide = np.zeros(N_JOINTS, dtype=np.longdouble)
+    with pytest.raises(TypeError):
+        checked_joint_array("q_rad", wide)
