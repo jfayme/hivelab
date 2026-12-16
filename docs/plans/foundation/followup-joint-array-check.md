@@ -4,6 +4,7 @@
 - **Progress and approval:** `./progress.md`
 - **Requested:** by you on 2026-12-16, after Claude noted five copies of the same input check (Inc 6 build notes).
 - **Estimated session:** about 45 min (build about 20 min, tests about 25 min)
+- **Approved:** by you on 2026-12-16 (D1-D3). Built in `6dc532e`.
 
 ## 0. Handoff
 - **Build:** `Claude` (Opus, xhigh) · **Tests:** `Gemini` (Hydrogen at High)
@@ -26,7 +27,7 @@ The five copies, each checking the value type (`TypeError`) and then the shape (
 | `_checked_joint_array` in `hivelab.safety.gate` | NaN or inf becomes a `SafetyViolation` |
 | `_checked_angles` in `hivelab.motion.trajectory` | requires finite values (`ValueError`) |
 
-## 3. Design Decisions (**for your approval**)
+## 3. Design Decisions (approved 2026-12-16)
 - **D1. One public function, `checked_joint_array(name, values, *, integer=False) -> np.ndarray`, in `hivelab.arm.backend`, next to `N_JOINTS`.** It accepts integer or float values (only integers when `integer=True`), refuses bool, text, object and complex values with `TypeError` and any shape but (6,) with `ValueError`, and returns a new float64 (or int64) copy. Finiteness and read-only stay with each caller, because they differ (table above). `_checked_q` in the model stays as a three-line wrapper (shared check plus finiteness), since three model functions call it. Rejected: a new module `hivelab/joints.py`, which would move `N_JOINTS` and need re-exports, more churn for one function; and one function per caller variant, which keeps the duplication.
 - **D2. `casting="safe"` everywhere**, as `JointState` already does. The other four copies used a plain `astype`, which quietly rounds a long-double array (`np.longdouble`, 80-bit on Linux) to float64. With the shared check that input raises `TypeError`, so the check fails closed. No caller passes long doubles; on Windows `np.longdouble` is float64, so nothing changes there.
 - **D3. Messages unchanged:** `"{name} must hold real numbers, got dtype ..."`, `"{name} must hold integers, got dtype ..."`, `"{name} must have shape (6,), got ..."`. No test matches on them, but logs and readers keep the same wording.
