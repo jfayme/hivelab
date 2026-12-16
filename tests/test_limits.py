@@ -348,13 +348,26 @@ def test_d4_keepout_not_below_reach_raises_naming_fields(tmp_path: Path) -> None
         load_limits(path)
 
 
-def test_d4_park_z_clear_outside_z_range_raises_naming_field(tmp_path: Path) -> None:
+@pytest.mark.parametrize("z_clear_value", ["0.05", "0.70"])
+def test_d4_park_z_clear_outside_z_range_raises_naming_field(
+    tmp_path: Path, z_clear_value: str
+) -> None:
     header, rows = _read_real_csv_table()
-    rows[_row_index(rows, "park", "z_clear")][2] = "0.70"
+    rows[_row_index(rows, "park", "z_clear")][2] = z_clear_value
     path = _write_csv(tmp_path / "bad_park_z.csv", header, rows)
 
     with pytest.raises(ValueError, match=r"park_z_clear_m"):
         load_limits(path)
+
+
+def test_d4_park_z_clear_equal_to_z_min_loads(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    z_min_text = rows[_row_index(rows, "workspace", "z_min")][2]
+    rows[_row_index(rows, "park", "z_clear")][2] = z_min_text
+    path = _write_csv(tmp_path / "inclusive_park_z.csv", header, rows)
+
+    loaded = load_limits(path)
+    assert loaded.park_z_clear_m == float(z_min_text)
 
 
 def test_d4_settle_not_below_tracking_raises_naming_fields(tmp_path: Path) -> None:
@@ -381,6 +394,50 @@ def test_direct_construction_enforces_d4_contradictions() -> None:
 
     with pytest.raises(ValueError, match="tcp_speed_max_m_s"):
         dataclasses.replace(base, tcp_speed_max_m_s=float("nan"))
+
+    with pytest.raises(ValueError, match=r"workspace_base_keepout_radius_m.*workspace_reach_max_m"):
+        dataclasses.replace(base, workspace_base_keepout_radius_m=base.workspace_reach_max_m)
+
+    with pytest.raises(ValueError, match=r"park_z_clear_m"):
+        dataclasses.replace(base, park_z_clear_m=base.workspace_z_min_m / 2.0)
+
+    with pytest.raises(ValueError, match=r"park_z_clear_m"):
+        dataclasses.replace(base, park_z_clear_m=base.workspace_z_max_m + 0.05)
+
+    with pytest.raises(
+        ValueError, match=r"settle_joint_error_max_rad.*tracking_joint_error_max_rad"
+    ):
+        dataclasses.replace(base, settle_joint_error_max_rad=base.tracking_joint_error_max_rad)
+
+
+def test_direct_construction_checks_types_and_normalizes_valid_inputs() -> None:
+    base = load_limits()
+
+    with pytest.raises(TypeError):
+        dataclasses.replace(base, velocity_max_rad_s=[True] * N_JOINTS)
+    with pytest.raises(TypeError):
+        dataclasses.replace(base, velocity_max_rad_s=np.array([True] * N_JOINTS, dtype=bool))
+    with pytest.raises(TypeError):
+        dataclasses.replace(base, velocity_max_rad_s=["0.35"] * N_JOINTS)
+
+    with pytest.raises(TypeError):
+        dataclasses.replace(base, tcp_speed_max_m_s=True)
+    with pytest.raises(TypeError):
+        dataclasses.replace(base, tcp_speed_max_m_s="0.25")
+    with pytest.raises(TypeError):
+        dataclasses.replace(base, fault_stop_behaviour="hold")
+
+    int_list = [1, 2, 3, 4, 5, 6]
+    with_int_list = dataclasses.replace(base, gravity_ff_max_nm=int_list)
+    assert isinstance(with_int_list.gravity_ff_max_nm, np.ndarray)
+    assert with_int_list.gravity_ff_max_nm.shape == (N_JOINTS,)
+    assert with_int_list.gravity_ff_max_nm.dtype == np.float64
+    assert with_int_list.gravity_ff_max_nm.flags.writeable is False
+    np.testing.assert_array_equal(with_int_list.gravity_ff_max_nm, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+
+    with_np_scalar = dataclasses.replace(base, tcp_speed_max_m_s=np.float64(base.tcp_speed_max_m_s))
+    assert type(with_np_scalar.tcp_speed_max_m_s) is float
+    assert with_np_scalar.tcp_speed_max_m_s == base.tcp_speed_max_m_s
 
 
 def test_multiple_problems_are_all_reported_in_one_error(tmp_path: Path) -> None:
