@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 2 / 14 increments complete (14%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 3 — Backend contract (`PLANNED`; pre-check findings applied, awaiting Gemini's re-check, then your approval of the sub-plan and D4)
+- **Current focus:** Inc 3 — Backend contract (`IN PROGRESS`; built in `46295d0`, awaiting Gemini's tests)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -25,7 +25,7 @@
 |---|---|---|---|---|---|---|---|
 | 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
 | 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
-| 3 | Backend contract | 1 · offline | Claude / Gemini | PLANNED | [03-backend-contract.md](./03-backend-contract.md) | — | — |
+| 3 | Backend contract | 1 · offline | Claude / Gemini | IN PROGRESS | [03-backend-contract.md](./03-backend-contract.md) | `46295d0` | built, awaiting tests; fast suite 30 passed, 1 skipped; `ruff` + pre-commit clean |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -73,8 +73,17 @@
 - **Step sci-review (Gemini, diff mode, 2026-12-16):** SAFE TO MERGE (0 BLOCKER, 0 MAJOR, 3 MINOR) on `2a57317` and `00f5975`. MINOR: (1) `model.py` re-checks neither `existFrame(TCP_FRAME)` nor `nq == nv == 6` on the reduced model; (2) `_checked_q` coerces bool and numeric-string input to floats; (3) a rare flake risk in `test_joint_origins_order_and_chain_invariance`: joint 6's origin can pass within about 1e-6 m of joint 1's axis, so its displacement for a 0.2 rad step can fall below the 1e-6 m threshold. Proposed as a follow-up (Claude: 1-2; Gemini: 3 and a test for 2), awaiting your go-ahead.
 - **Remaining in this step:** your review of the diff (phase 8).
 
-### Inc 3 — Backend contract (`PLANNED` · 2026-12-16)
+### Inc 3 — Backend contract (`IN PROGRESS` · 2026-12-16)
 - **Sub-plan:** [03-backend-contract.md](./03-backend-contract.md)
-- **Pre-check (sci-):** FIX FIRST (Gemini, `97711d9`: 1 MAJOR, 3 MINOR); findings applied by Claude, with new decision D4 (`enable(tau_ff_nm)`); re-check by Gemini pending
-- **Approved:** awaiting approval
-- **Decisions:** D1-D3 approved by you on 2026-12-16 (as recommended). D4 (`enable()` takes the gravity feed-forward) awaits your approval with the sub-plan.
+- **Pre-check (sci-):** FIX FIRST (Gemini, `97711d9`: 1 MAJOR, 3 MINOR); findings applied by Claude (`86b78ee`), with new decision D4 (`enable(tau_ff_nm)`); re-check PASS (Gemini, `348adce`)
+- **Approved:** 2026-12-16, with D4
+- **Decisions:** D1-D3 approved by you on 2026-12-16 (as recommended); D4 approved with the sub-plan. Your correction to D4's rationale: at the folded park pose the arm stacks mechanically and cannot sag, so D4 is needed for enabling away from the stacked rest pose, for holding before the first command, and so bring-up can pass 0/50/100% feed-forward. Applied in the sub-plan: the earlier claim of a 0.07 rad sag on J3 at park is withdrawn; away from rest J2 can need 14.2 N·m inside the workspace, a 0.14 rad sag at kp = 100 N·m/rad without D4.
+- **What was done (build, Claude):** `src/hivelab/arm/__init__.py` (empty) and `src/hivelab/arm/backend.py`: `N_JOINTS`; the frozen `JointState` (each array checked for shape and type, copied in and stored read-only; `read_time_s` must be a finite real number, stored as `float`); `StopBehaviour`; `FaultClass` (A, B, BACKSTOP); the `runtime_checkable` `ArmBackend` Protocol with the section 3 contract in its docstrings, including the re-check's build note (`enable` states the same `ValueError` check as `command_position`). `foundation.md` Inc 3, 5, 10 and 11 aligned with D1-D4; in Inc 11 the bring-up feed-forward scale now also covers the `enable()` feed-forward, so a flipped sign cannot double gravity at switch-on.
+- **Commit / Branch:** `46295d0` (build) on `sci-foundation`
+- **Verification (build):** `pytest -q -m "not slow and not hardware"`: `30 passed, 1 skipped, 2 warnings` (the step's own tests are Gemini's, still to write); `ruff check .`: `All checks passed!`; `ruff format --check .`: `39 files already formatted`; pre-commit on the staged files: all passed. Builder sanity run (not a test): every section 3 rule behaved as written. Shapes (5,) and (6, 1) raise `ValueError`. A float `seq`, a bool array, a string array and a uint64 value above the int64 range raise `TypeError`. `read_time_s` NaN raises `ValueError`, `True` or a string raises `TypeError`, and an int is stored as `float`. NaN, inf and 1e300 are accepted. Arrays are copied in and read-only, fields cannot be reassigned, the `StopBehaviour` values equal the CSV row's allowed set, and the Protocol check gives True for all four methods and False without `stop`.
+- **Deviations / Notes for later steps:**
+  - `backend.py` is about 210 lines, not the planned 120; the difference is the contract text in the docstrings.
+  - `ruff format --check .` had failed since `22712a3` on the Python block inside this sub-plan: ruff 0.17.7 (the environment's) formats code blocks in Markdown, while the pre-commit `ruff-format` hook (pinned to ruff v0.8.0) skips `.md` files, so only the full check catches it. Fixed in `46295d0` by running `ruff format` on the file (comment alignment only). Later sub-plans with Python blocks: run `ruff format` on them before committing.
+  - The contract leaves three exception types to the backends, as the sub-plan says ("the refusal paths with the backends"): `read_state` when it cannot read, an `enable` refusal, and `TORQUE_OFF` when it cannot be sent. Inc 7 and Inc 10-11 name them and test every docstring rule.
+  - Inc 13: your statement that the folded arm is stacked at park confirms what Inc 13 stage 2 states as "may be sitting on its stops"; that wording is updated when Inc 13's sub-plan is written.
+- **Remaining in this step:** Gemini's tests (Mode 4), then the step sci-review, then your diff review (phase 8).
