@@ -30,47 +30,53 @@ Files:
 
 Public interface of `hivelab.arm.backend` (SI units; every per-joint array is joints 1-6 in the URDF convention, signs and offsets already applied by the backend):
 ```python
-N_JOINTS: int = 6   # joints 1-6 of the B601-RS; the gripper is not part of M1
+N_JOINTS: int = 6  # joints 1-6 of the B601-RS; the gripper is not part of M1
+
 
 @dataclass(frozen=True, eq=False)
 class JointState:
-    q_rad: np.ndarray        # (6,) float, joint angles
-    torque_nm: np.ndarray    # (6,) float, torque reported by each motor
-    temp_c: np.ndarray       # (6,) float, temperature reported by each motor (t_mos)
-    age_s: np.ndarray        # (6,) float, time since each motor's last status frame, at read_time_s
-    seq: np.ndarray          # (6,) int, each motor's status-frame sequence number
+    q_rad: np.ndarray  # (6,) float, joint angles
+    torque_nm: np.ndarray  # (6,) float, torque reported by each motor
+    temp_c: np.ndarray  # (6,) float, temperature reported by each motor (t_mos)
+    age_s: np.ndarray  # (6,) float, time since each motor's last status frame, at read_time_s
+    seq: np.ndarray  # (6,) int, each motor's status-frame sequence number
     fault_flags: np.ndarray  # (6,) int, each motor's fault bits; 0 means no fault reported
-    read_time_s: float       # host monotonic time (time.monotonic()) when the reading was taken
+    read_time_s: float  # host monotonic time (time.monotonic()) when the reading was taken
 
-class StopBehaviour(Enum):   # values match robot_limits.csv `fault,stop_behaviour`
+
+class StopBehaviour(Enum):  # values match robot_limits.csv `fault,stop_behaviour`
     HOLD = "hold"
     DAMP = "damp"
     TORQUE_OFF = "torque_off"
 
+
 class FaultClass(Enum):
-    A = "A"                  # 90 °C with fresh feedback, no tracking or motor fault: safe park, then torque off, LATCHED
-    B = "B"                  # tracking error or collision, stale or corrupt feedback, motor fault: hold and alert; never move automatically
-    BACKSTOP = "backstop"    # 125 °C or a failed safe park: torque off, LATCHED
+    A = "A"  # 90 °C with fresh feedback, no tracking or motor fault: safe park, then torque off, LATCHED
+    B = "B"  # tracking error or collision, stale or corrupt feedback, motor fault: hold and alert; never move automatically
+    BACKSTOP = "backstop"  # 125 °C or a failed safe park: torque off, LATCHED
+
 
 @runtime_checkable
 class ArmBackend(Protocol):
     def read_state(self) -> JointState: ...
     def enable(self, tau_ff_nm: np.ndarray) -> None: ...
-    def command_position(self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray) -> None: ...
+    def command_position(
+        self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
+    ) -> None: ...
     def stop(self, behaviour: StopBehaviour) -> None: ...
 ```
 
 Each method's docstring states the contract both backends must keep:
 - `read_state()`: the latest reading; never blocks waiting for a new frame, and never raises on a bad or stale value: stale feedback is returned with its `age_s` for the gate to judge (and for `hivelab mirror` to show). A motor that has never sent a status frame reports `age_s = inf`, `q_rad`, `torque_nm` and `temp_c` = NaN, `seq = -1` and `fault_flags = 0`; never an age of 0. Raises only if the backend cannot read at all (bus closed or unreadable).
-- `enable(tau_ff_nm)`: switches the motors on without a jump, holding the measured pose with the given feed-forward (gravity at the measured pose, computed by the caller and checked against `gravity_ff_max` by the gate; D4). Raises on refusal and never leaves the arm partly enabled. Raises `RuntimeError` if already enabled.
+- `enable(tau_ff_nm)`: switches the motors on without a jump, holding the measured pose with the given feed-forward (gravity at the measured pose, computed by the caller and checked against `gravity_ff_max` by the gate; D4). Raises on refusal and never leaves the arm partly enabled. Raises `RuntimeError` if already enabled; raises `ValueError` on a wrong shape, a non-finite value or a value outside the motor's protocol range, and never clamps (the re-check's build note).
 - `command_position(q_rad, dq_rad_s, tau_ff_nm)`: one 50 Hz command, each (6,), in rad, rad/s and N·m. Raises `RuntimeError` if the motors are not enabled (never enables them, never ignores the call); raises `ValueError` on a wrong shape, a non-finite value or a value outside the motor's protocol range; never clamps.
 - `stop(behaviour)`: `HOLD` keeps the motors enabled at the last commanded position with a zero velocity target and the last commanded feed-forward (after `enable()` with no command yet: the enable pose and the enable feed-forward); `DAMP` sets the position gain to 0 and keeps the damping, so the arm sinks slowly; `TORQUE_OFF` switches the motors off (joints 2-3 drop unless folded; accepted 2026-12-14). `HOLD` and `DAMP` never enable a disabled arm: on disabled motors they raise `RuntimeError`, so the caller knows the arm is not holding. `TORQUE_OFF` is allowed in every state and idempotent; it raises only if the command cannot be sent, so the caller knows to use the E-stop.
 
-Decisions that change the Inc 3 card of `foundation.md` (D1-D3 approved by you on 2026-12-16, as recommended; **D4 for your approval**):
+Decisions that change the Inc 3 card of `foundation.md` (D1-D3 approved by you on 2026-12-16, as recommended; D4 approved by you on 2026-12-16 with the sub-plan):
 - **D1. No `dq_rad_s` in `JointState`; add `read_time_s`.** The card puts a backend-computed speed in the reading. But the gate (Inc 5) must compute measured speed itself: from the last *good* reading, over the true time between the two frames, skipping a bad one (section 6). The backend cannot know which readings the gate rejects, so its speed would spike on exactly the bad reading the gate skips (0.0425 rad in 20 ms reads as 2.1 rad/s), and the same calculation would live in `SimArm`, `MotorBridgeArm` and the gate. One place, the gate, is simpler and cannot disagree with itself. For that the gate needs each frame's time: `read_time_s - age_s[i]`, hence the new field. The motor's own speed field stays unused (section 3). Rejected: keeping `dq_rad_s` as a display value, because it would differ from the speed the gate acts on.
 - **D2. A third fault class, `BACKSTOP`.** Section 6 gives three responses: Class A (park), Class B (hold), and the backstop (125 °C, failed park: torque off, LATCHED). The gate must name each violation's class (Inc 5), and a 125 °C reading is neither A nor B. With the class carrying the response, the session (Inc 8b) maps class to action without parsing reason strings. The physical E-stop is not a class: it cuts power outside the software, which then sees stale feedback. Rejected: two classes plus a special case for 125 °C in the session.
 - **D3. No `disable()`; `stop(StopBehaviour.TORQUE_OFF)` is the one way to switch off.** Both would send the same motor command; two names for one action invite them to drift apart. Rejected: keeping both, as the card lists.
-- **D4. `enable()` takes the feed-forward to hold with** (raised by the pre-check). Without it the motors switch on with no gravity feed-forward, and the arm sags until the first command: at the folded park pose J3 needs about 7 N·m (`robot_gravity.csv`, 6.981 N·m), which with kp = 100 N·m/rad is a 0.07 rad sag, seven times the 0.01 rad settle tolerance. That is the jump `enable()` must avoid. The backend has no model (it must not import Pinocchio), so the caller computes g(q) at the measured pose with `hivelab.robot.model`, the gate checks it against `gravity_ff_max`, and `enable` sends it with the first target. Rejected: enabling with zero feed-forward and correcting on the first command (the sag happens in between); giving the backend its own model (two gravity calculations, one unchecked by the gate).
+- **D4. `enable()` takes the feed-forward to hold with** (raised by the pre-check; rationale corrected by you on 2026-12-16). At the folded park pose the arm is stacked mechanically and cannot sag, so the park pose itself does not need it (the first version of this rationale wrongly claimed a 0.07 rad sag on J3 there). It is needed for three other cases. (1) Enabling away from the stacked rest pose: with no feed-forward the arm sags by g/kp until the first command, up to 14.2 N·m on J2 inside the workspace (`foundation.md` section 6), so 0.14 rad at kp = 100 N·m/rad, fourteen times the 0.01 rad settle tolerance. That is the jump `enable()` must avoid. (2) Holding before the first command: `stop(HOLD)` keeps the enable feed-forward. (3) The bring-up sign check (Inc 13) passes 0, 50 or 100% of g(q). The backend has no model (it must not import Pinocchio), so the caller computes g(q) at the measured pose with `hivelab.robot.model`, the gate checks it against `gravity_ff_max`, and `enable` sends it with the first target. Rejected: enabling with zero feed-forward and correcting on the first command (the sag happens in between); giving the backend its own model (two gravity calculations, one unchecked by the gate).
 
 Other decisions:
 - **Read-only arrays, copied in.** A frozen dataclass stops reassigning a field but not `state.q_rad[0] = 5`. `__post_init__` therefore stores a copy of each array (`np.array(..., copy=True)`) and marks it read-only, so neither the caller's array nor the reading can change the other. Rejected: tuples, which lose NumPy arithmetic in the gate.

@@ -1,0 +1,235 @@
+"""The contract every arm backend keeps and every caller relies on.
+
+Two backends implement ``ArmBackend``: ``SimArm`` (Inc 7) and ``MotorBridgeArm``
+(Inc 10-11). The safety gate, ``move_joints``, the session and ``hivelab mirror`` use
+only what is defined here. Units are SI (rad, rad/s, N·m, s), temperatures in °C. Every
+per-joint array holds joints 1-6 in the URDF convention, with the motor signs and
+offsets already applied by the backend. This module checks the structure of a reading,
+never its values: judging values is the safety gate's job.
+"""
+
+import math
+import numbers
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+
+N_JOINTS = 6  # joints 1-6 of the B601-RS; the gripper is not part of M1
+
+_FLOAT_FIELDS = ("q_rad", "torque_nm", "temp_c", "age_s")
+_INT_FIELDS = ("seq", "fault_flags")
+
+
+def _read_only_copy(name: str, values: object, integer: bool) -> np.ndarray:
+    """Return a read-only (6,) copy of one field of a reading; raise if it is malformed."""
+    array = np.asarray(values)
+
+    # NumPy would quietly turn True into 1.0 rad, or truncate a sequence number 3.7 to 3.
+    # So integer fields accept only integers, and float fields integers or floats.
+    # NumPy does not count bool as an integer type, so bool fails both checks.
+    is_integer = np.issubdtype(array.dtype, np.integer)
+    is_float = np.issubdtype(array.dtype, np.floating)
+    if integer and not is_integer:
+        raise TypeError(f"{name} must hold integers, got dtype {array.dtype}")
+    if not integer and not (is_integer or is_float):
+        raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}")
+    if array.shape != (N_JOINTS,):
+        raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
+
+    # astype always copies, so the caller's array and the reading stay independent.
+    # "safe" casting raises instead of wrapping a value that does not fit (for example
+    # a uint64 sequence number above the int64 range).
+    copy = array.astype(np.int64 if integer else np.float64, casting="safe")
+    copy.flags.writeable = False
+    return copy
+
+
+@dataclass(frozen=True, eq=False)
+class JointState:
+    """One reading of the six arm motors, taken at host time ``read_time_s``.
+
+    The arrays are copied in and stored read-only, so after the gate has checked a
+    reading, neither the caller nor the backend can change it. NaN, inf and any
+    magnitude are accepted: a bad reading must reach the gate to be counted. A motor
+    that has never sent a status frame reads ``age_s = inf``, NaN values, ``seq = -1``
+    and ``fault_flags = 0`` (see ``ArmBackend.read_state``).
+
+    Attributes
+    ----------
+    q_rad : np.ndarray
+        Joint angles, shape (6,), float, in rad.
+    torque_nm : np.ndarray
+        Torque reported by each motor, shape (6,), float, in N·m.
+    temp_c : np.ndarray
+        Temperature reported by each motor (``t_mos``), shape (6,), float, in °C.
+    age_s : np.ndarray
+        Time since each motor's last status frame, at ``read_time_s``, shape (6,),
+        float, in s. Motor i's frame arrived at ``read_time_s - age_s[i]``; the gate
+        computes measured speed from these frame times.
+    seq : np.ndarray
+        Each motor's status-frame sequence number, shape (6,), integer.
+    fault_flags : np.ndarray
+        Each motor's fault bits, shape (6,), integer; 0 means no fault reported.
+    read_time_s : float
+        Host monotonic time (``time.monotonic()``) when the reading was taken, in s.
+
+    Raises
+    ------
+    ValueError
+        If an array does not have shape (6,), or ``read_time_s`` is NaN or inf.
+    TypeError
+        If a float field holds bool or non-numeric values, ``seq`` or ``fault_flags``
+        holds anything but integers, or ``read_time_s`` is not a real number.
+    """
+
+    q_rad: np.ndarray
+    torque_nm: np.ndarray
+    temp_c: np.ndarray
+    age_s: np.ndarray
+    seq: np.ndarray
+    fault_flags: np.ndarray
+    read_time_s: float
+
+    def __post_init__(self) -> None:
+        """Check every field and store read-only copies of the arrays."""
+        # The dataclass is frozen, so the checked copies are stored with object.__setattr__.
+        for name in _FLOAT_FIELDS:
+            copy = _read_only_copy(name, getattr(self, name), integer=False)
+            object.__setattr__(self, name, copy)
+        for name in _INT_FIELDS:
+            copy = _read_only_copy(name, getattr(self, name), integer=True)
+            object.__setattr__(self, name, copy)
+
+        # The host clock is not a motor: a bad time is a backend bug, and it would turn
+        # every frame time read_time_s - age_s[i] into NaN. bool is rejected first,
+        # because Python counts True as the number 1.
+        time_s = self.read_time_s
+        if isinstance(time_s, bool) or not isinstance(time_s, numbers.Real):
+            raise TypeError(f"read_time_s must be a real number, got {time_s!r}")
+        if not math.isfinite(time_s):
+            raise ValueError(f"read_time_s must be finite, got {time_s!r}")
+        object.__setattr__(self, "read_time_s", float(time_s))
+
+
+class StopBehaviour(Enum):
+    """How the motors stop; ``ArmBackend.stop`` gives the meaning of each.
+
+    The values are exactly the allowed values of ``fault,stop_behaviour`` in
+    ``tests/known_answers/robot_limits.csv``, so the CSV string maps to the enum with
+    no translation table: ``StopBehaviour("hold")``.
+    """
+
+    HOLD = "hold"
+    DAMP = "damp"
+    TORQUE_OFF = "torque_off"
+
+
+class FaultClass(Enum):
+    """The three fault responses of ``foundation.md`` section 6; the class sets the action."""
+
+    # 90 °C with fresh feedback, no tracking or motor fault: safe park, then torque off, LATCHED.
+    A = "A"
+    # Tracking error or collision, stale or corrupt feedback, motor fault: hold and alert;
+    # never move automatically.
+    B = "B"
+    # 125 °C or a failed safe park: torque off, LATCHED. (The physical E-stop is not a class:
+    # it cuts power outside the software, which then sees stale feedback.)
+    BACKSTOP = "backstop"
+
+
+@runtime_checkable
+class ArmBackend(Protocol):
+    """The methods every arm backend offers; their docstrings are the contract.
+
+    ``isinstance(backend, ArmBackend)`` checks only that the four methods exist. Each
+    backend's own tests check that it keeps every rule below. Only a backend talks to
+    the motors, and every command it receives has passed the safety gate first.
+    """
+
+    def read_state(self) -> JointState:
+        """Return the latest reading of the six motors, without waiting for a new frame.
+
+        Never raises on a bad or stale value: stale feedback is returned with its
+        ``age_s`` for the gate to judge (and for ``hivelab mirror`` to show). A motor
+        that has never sent a status frame reports ``age_s = inf``; ``q_rad``,
+        ``torque_nm`` and ``temp_c`` = NaN; ``seq = -1``; ``fault_flags = 0``. Never an
+        age of 0. Raises only if the backend cannot read at all (bus closed or unreadable).
+        """
+
+    def enable(self, tau_ff_nm: np.ndarray) -> None:
+        """Switch the motors on without a jump, holding the measured pose.
+
+        The first target is the measured pose, sent with ``tau_ff_nm``: the gravity
+        torque at that pose, computed by the caller with ``hivelab.robot.model`` and
+        checked against ``gravity_ff_max`` by the safety gate. The backend has no model.
+        Away from the stacked rest pose, enabling without it would let the arm sag until
+        the first command; it is also what ``stop(HOLD)`` holds with before any command,
+        and the bring-up sign check passes 0, 50 or 100 % of it. If the backend refuses
+        to enable, it raises and leaves no motor enabled.
+
+        Parameters
+        ----------
+        tau_ff_nm : np.ndarray
+            Feed-forward torque for joints 1-6, shape (6,), in N·m.
+
+        Raises
+        ------
+        RuntimeError
+            If the motors are already enabled.
+        ValueError
+            If ``tau_ff_nm`` has the wrong shape, a non-finite value or a value outside
+            the motor's protocol range. Values are never clamped.
+        """
+
+    def command_position(
+        self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
+    ) -> None:
+        """Send one 50 Hz command: target angles, target speeds and feed-forward torques.
+
+        Parameters
+        ----------
+        q_rad : np.ndarray
+            Target angles of joints 1-6, shape (6,), in rad.
+        dq_rad_s : np.ndarray
+            Target speeds of joints 1-6, shape (6,), in rad/s.
+        tau_ff_nm : np.ndarray
+            Feed-forward torques of joints 1-6 (gravity at the commanded angles),
+            shape (6,), in N·m.
+
+        Raises
+        ------
+        RuntimeError
+            If the motors are not enabled. The call never enables them and is never
+            ignored.
+        ValueError
+            If an argument has the wrong shape, a non-finite value or a value outside
+            the motor's protocol range. Values are never clamped.
+        """
+
+    def stop(self, behaviour: StopBehaviour) -> None:
+        """Stop motion in one of the three ways of ``StopBehaviour``.
+
+        - ``HOLD``: the motors stay enabled at the last commanded position, with a zero
+          velocity target and the last commanded feed-forward. After ``enable()`` with
+          no command yet, that is the enable pose and the enable feed-forward.
+        - ``DAMP``: the position gain is set to 0 and the damping kept, so the arm
+          sinks slowly.
+        - ``TORQUE_OFF``: the motors are switched off; joints 2-3 drop unless the arm
+          is folded at rest (accepted 2026-12-14). This is the only way to switch the
+          motors off. It is allowed in every state, and sending it twice is harmless.
+          It raises only if the command cannot be sent, so the caller knows to use the
+          E-stop.
+
+        Parameters
+        ----------
+        behaviour : StopBehaviour
+            Which stop to perform.
+
+        Raises
+        ------
+        RuntimeError
+            If ``behaviour`` is ``HOLD`` or ``DAMP`` and the motors are not enabled:
+            neither ever enables the arm, so the caller knows it is not holding.
+        """
