@@ -2,8 +2,8 @@
 
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
-- **Overall progress:** 1 / 14 increments complete (7%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 2 — Robot model (`IN PROGRESS`: built by Claude in `2a57317`, awaiting Gemini's tests)
+- **Overall progress:** 2 / 14 increments complete (14%); Gate 1 passed 2026-12-15
+- **Current focus:** Inc 2 — Robot model (`DONE`: built `2a57317`, tested `00f5975`; awaiting Gemini's `sci-review` of step 02 commits, then Inc 3 sub-plan)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -24,7 +24,7 @@
 | Step | Title | Phase | Owner (build / test) | Status | Sub-Plan | Commit | Verified |
 |---|---|---|---|---|---|---|---|
 | 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
-| 2 | Robot model | 1 · offline | Claude / Gemini | IN PROGRESS | [02-robot-model.md](./02-robot-model.md) | `2a57317` | built; awaiting tests |
+| 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -57,13 +57,17 @@
 - **Deviations / Notes for later steps:** None. Third-party deprecation warnings observed on import (`hppfcl` → `coal` inside Pinocchio 3.9; `zmq.eventloop.ioloop` inside `meshcat` 0.3.2); `numpy` resolved to 2.5.5 and `motorbridge==0.6.1` imports cleanly after `--prune`.
 - **Blockers / Decisions needed:** none. Note for later steps: with Smart App Control on, Windows blocked unsigned conda DLLs by reputation (passed 2026-12-15, failed 2026-12-16); keep it off on this laptop, or expect the same failure after a reinstall.
 
-### Inc 2 — Robot model (`IN PROGRESS` · 2026-12-16)
+### Inc 2 — Robot model (`DONE` · 2026-12-16)
 - **Sub-plan:** [02-robot-model.md](./02-robot-model.md)
 - **Pre-check (sci-):** FIX FIRST (Gemini, `5f2b935`); findings applied by Claude (`198c258`); re-check PASS (Gemini, `18d5f31`)
 - **Approved:** 2026-12-16
 - **TCP rows:** not stated in the approval (the message kept the placeholder `<now / Gate 3>`). `robot_geometry.csv` has no TCP rows, so the FK known-answer test is skipped until you add them.
 - **What was done (build, Claude):** copied `ReBot_Arm_RS.urdf` and its CERN-OHL-W-2.0 `LICENSE` byte-identical into `src/hivelab/assets/rebot_b601_rs/` with `SOURCE.md`; added `[tool.setuptools.package-data]`; wrote `src/hivelab/robot/model.py` (`JOINT_NAMES`, `TCP_FRAME`, `GRAVITY_M_S2 = 9.81`, `URDF_PATH`, `fk_tcp`, `joint_origins_m`, `gravity_torque_nm`; fingers locked with `buildReducedModel`; the loader raises on a missing joint or frame name).
-- **Commit / Branch:** `2a57317` on `sci-foundation`
+- **What was done (tests, Gemini):** wrote `tests/test_robot_model.py` covering `robot_gravity.csv` known-answer torques (`GRAVITY_M_S2 = 9.81` cited), J1 vertical-axis zero torque (Hypothesis) and J5 zero-pose bound (`<= 1e-4 N·m`), `q1` gravity independence, FK `SO(3)` / homogeneous row `[0, 0, 0, 1]`, `q1` tool-height and radial-distance invariance about joint 1's axis, rigid tool offset from joint 6, 0-indexed `joint_origins_m` order/chain-invariance and rigid link lengths across all 6 joints, binary URDF SHA-256 vs `SOURCE.md`, invalid shape/non-finite `ValueError` checks, fresh-copy isolation, and `robot_geometry.csv` FK known answers (skipped until TCP rows exist).
+- **Commit / Branch:** `2a57317` (build), `00f5975` (tests) on `sci-foundation`
 - **Verification (build):** `pytest -q -m "not slow and not hardware"`: 4 passed (the step's own tests are Gemini's, still to write); `ruff check .`: all checks passed; `ruff format --check .`: 35 files already formatted; pre-commit on the staged files: all passed. Builder sanity run (not a test): `gravity_torque_nm(zeros(6))` = [0, 1.0229, 6.9806, 1.8773, 0, -0.0252] N·m, inside the `robot_gravity.csv` tolerance; bad shapes, NaN and inf raise `ValueError` in all three functions; a misspelt frame or joint name raises at load; the committed URDF blob's sha256 is `537a2f5a…`, equal to upstream.
-- **Deviation:** `.gitattributes` gained two `-text` lines for the copied URDF and `LICENSE`; the file was not in the sub-plan. Without them, the repo's `* text=auto eol=lf` would convert the URDF's mixed CRLF/LF line endings on commit, so the stored copy would no longer be byte-identical and its sha256 would not match upstream. Note for the tester: hash the URDF's bytes as stored (binary read), not a text read.
-- **Remaining in this step:** Gemini writes `tests/test_robot_model.py` (Mode 4, tests) and records `DONE` or `BLOCKED`; then Gemini's sci-review of the step's commits.
+- **Verification (tests):** `pytest tests/test_robot_model.py -q -rs`: `26 passed, 1 skipped, 1 warning in 2.27s` (`SKIPPED: robot_geometry.csv has no TCP rows yet (added at Gate 3)`); `pytest -q -m "not slow and not hardware"`: `30 passed, 1 skipped, 2 warnings in 2.64s`; `ruff check .`: `All checks passed!`; `ruff format --check .`: `36 files already formatted`; `pre-commit run` on staged `tests/test_robot_model.py`: `ruff`, `ruff-format`, `check-added-large-files`, `detect-private-key` all passed.
+- **Deviations / Notes for later steps:**
+  - `.gitattributes` gained two `-text` lines for the copied URDF and `LICENSE` (noted by builder); tests hash `URDF_PATH.read_bytes()`.
+  - `joint1` is offset from `base_link` origin by `(-0.00034283, -0.00098683, 0.075) m` in `ReBot_Arm_RS.urdf`, so rotating `q1` preserves horizontal distance from `joint1`'s vertical axis (`origins[0, :2]`) to `1e-12 m` (distance from `(0, 0)` varies by ~1–2 mm).
+- **Remaining in this step:** Gemini (Neon at High) runs `sci-review` (diff mode) on step 02 commits (`2a57317`, `00f5975`), then human reviews diff (Phase 8).
