@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 5 / 15 increments complete (33%; Inc 5 split into 5a and 5b on 2026-12-16); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 6 — Trajectory (`PLANNED`; sub-plan awaiting Gemini's pre-check, then your approval of D1-D5). Inc 5a `DONE`, its sci-review SAFE TO MERGE with 3 MINOR findings; the follow-up awaits your go-ahead. Inc 5b waits for the `feedback,speed_max` value. Follow-up — sci-review minor findings, step 04 `DONE` (`5f21a76`, `26b19a9`).
+- **Current focus:** Inc 6 — Trajectory (`APPROVED` 2026-12-16; pre-check PASS `ba27b7b`, D1–D5, `foundation.md` §6 correction, quintic min-jerk for M1, and all 3 MINOR pre-check notes approved; ready for Claude to build). Inc 5a `DONE`, its sci-review SAFE TO MERGE with 3 MINOR findings; the follow-up awaits your go-ahead. Inc 5b waits for the `feedback,speed_max` value. Follow-up — sci-review minor findings, step 04 `DONE` (`5f21a76`, `26b19a9`).
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -29,7 +29,7 @@
 | 4 | Limits loader | 1 · offline | Claude / Gemini | DONE | [04-limits-loader.md](./04-limits-loader.md) | `7e91db1`, `d6b93e9`, `0094603` | `pytest tests/test_limits.py`: 41 passed; fast suite: 178 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 5a | Safety gate: targets and waypoints | 1 · offline | Claude / Gemini | DONE | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | `bc70f78` (`REFUSED`), `6ff57a5`, `d916699`, `40f42ac` | `pytest tests/test_gate.py`: 50 passed; fast suite: 231 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 5b | Safety gate: feedback checks (`check_state`) | 1 · offline | Claude / Gemini | PENDING (needs the `feedback,speed_max` value) | — | — | — |
-| 6 | Trajectory | 1 · offline | Claude / Gemini | PLANNED | [06-trajectory.md](./06-trajectory.md) | — | — |
+| 6 | Trajectory | 1 · offline | Claude / Gemini | APPROVED | [06-trajectory.md](./06-trajectory.md) | — | — |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PENDING | — | — | — |
 | 8a | `move_joints` command | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -150,8 +150,8 @@
 - **Proposed follow-up, awaiting your go-ahead:** Claude makes `SafetyViolation.__init__` refuse a bare `str` or `bytes` and non-string items with `TypeError` and blank items with `ValueError` (finding 2), and makes `check_target` and `check_waypoint` refuse a non-`RobotLimits` `limits` with `TypeError` (finding 3; low value, since the arm already cannot move, but it keeps D5's promise exact); Gemini adds the negative-sign boundary tests (finding 1) and tests for both new checks. About 15 lines of code; it touches no limit and no comparison.
 - **Remaining in this step:** the follow-up above if you approve it, then your diff review (phase 8).
 
-### Inc 6 — Trajectory (`PLANNED` · 2026-12-16)
+### Inc 6 — Trajectory (`APPROVED` · 2026-12-16)
 - **Sub-plan:** [06-trajectory.md](./06-trajectory.md)
-- **Pre-check (sci-):** pending (Gemini)
-- **Approved:** awaiting the pre-check, then your approval
-- **Decisions for you:** D1 joint durations from the exact min-jerk peaks (15/8 and 10/√3), each joint against its own caps; D2 tool duration from the gate's own `tool_speed_m_s` at the 50 Hz waypoints (no sub-sampling); D3 a 1e-9 floating-point guard on the joint caps; D4 the planner does not check targets, the gate (Inc 8a) refuses; D5 output (q_rad, dq_rad_s), each (N, 6) read-only, start excluded, last waypoint exactly q_goal with dq 0. Also for your review: section 6 of `foundation.md` says the tool cap binds for most multi-joint moves; the planner check found it set the duration in 1-4% of moves (sub-plan section 2).
+- **Pre-check (sci-):** PASS (Gemini, `ba27b7b`: 0 BLOCKER, 0 MAJOR, 3 MINOR build/test notes: (1) in D2, evaluate `tool_speed_m_s` on the exact D5 waypoint builder with `q[-1] = q_goal`, repeat `N = max(N + 1, math.ceil(N * peak / cap))` while `peak > cap`, and bound the step-back loop by `while N > N_joint`; (2) check `isinstance(limits, RobotLimits)` in `min_jerk_trajectory` and test the `N = 1` tiny-move case; (3) test negative displacements `Δq < 0` and an acceleration-bound exact-cap `1e-9` guard case in `tests/test_trajectory.py`).
+- **Approved:** by you on 2026-12-16 (via Lavish review): D1–D5 approved as written; `foundation.md` section 6 tool-speed sentence correction confirmed (tool cap binds in 1–4% of moves, not most); keep Quintic Min-Jerk for M1 (revisit Cartesian IK + TOPP-RA in WP1 and online smoothing in WP2); apply all 3 MINOR pre-check notes during build and tests.
+- **Decisions:** D1 joint durations from the exact min-jerk peaks (15/8 and 10/√3), each joint against its own caps; D2 tool duration from the gate's own `tool_speed_m_s` at the 50 Hz waypoints (no sub-sampling); D3 a 1e-9 floating-point guard on the joint caps; D4 the planner does not check targets, the gate (Inc 8a) refuses; D5 output (q_rad, dq_rad_s), each (N, 6) read-only, start excluded, last waypoint exactly q_goal with dq 0. Also approved: correct section 6 of `foundation.md` (tool cap binds in 1–4% of moves, not most).
