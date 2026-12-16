@@ -59,6 +59,6 @@
 
 ### Inc 2 — Robot model (`PLANNED` · 2026-12-16)
 - **Sub-plan:** [02-robot-model.md](./02-robot-model.md)
-- **Pre-check (sci-):** awaiting Gemini (sci-review, sub-plan mode)
+- **Pre-check (sci-):** FIX FIRST (Gemini, `5f2b935`); findings applied by Claude (`198c258`); re-check by Gemini pending
 - **Approved:** awaiting approval
 - **Decision needed from you:** TCP rows in `robot_geometry.csv` now or at Gate 3 (sub-plan section 2).
