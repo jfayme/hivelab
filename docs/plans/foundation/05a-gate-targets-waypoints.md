@@ -103,6 +103,18 @@ Other decisions:
 ## 5. Science-Critical
 Yes. These checks decide which targets and waypoints may reach the motors: joint ranges, workspace, moving-joint floor, gravity caps, joint and tool speeds (AGENTS.md: motion limits, speeds and workspace bounds are sci-). A wrong comparison, a wrong axis or a lost reason would let a forbidden move through, or hide why it was stopped. Branch `sci-foundation`.
 
+**Pre-check** (Gemini, 2026-12-16, `sci-review` sub-plan mode):
+
+Verified D3 directly against `passes()` in `notebooks/limits-check-2026-12-14/arm_model.py` (lines 208–213: `hypot(x, y)` from `base_link` z axis, inclusive bounds, `joint_origins[2:, 2]` for joints 3–6), verified D4's chord-speed curvature bound ($\kappa^2 s^2 / 24 = 0.0417\% < 0.05\%$ at $v = 0.25\text{ m/s}$, $\Delta t = 0.02\text{ s}$, $R = 0.05\text{ m}$), and verified every limit comes from `RobotLimits` / `tests/known_answers/robot_limits.csv` with SI units in all signatures.
+
+| Severity | Section | Issue | Why it matters | Suggested fix |
+| --- | --- | --- | --- | --- |
+| MINOR | §3 (D5, line 79) & §4 (line 98) | It is not stated whether `tool_speed_m_s(q_prev_rad, q_next_rad, dt_s)` raises `ValueError` (via `fk_tcp`) or `SafetyViolation` on `NaN`/`inf` in `q`; also `check_target`/`check_waypoint` must check finiteness before calling `hivelab.robot.model` helpers. | Without checking finiteness first, `fk_tcp`/`joint_origins_m`/`gravity_torque_nm` would raise `ValueError` instead of `SafetyViolation` on `NaN`/`inf`, breaking D5; and builder/tester should agree on `tool_speed_m_s`'s exception type. | Check finiteness in `check_target`/`check_waypoint` before calling model/tool-speed helpers (raising `SafetyViolation` on `NaN`/`inf`), and document that `tool_speed_m_s` (which takes no `limits`) raises `ValueError` on non-finite `q`, matching `hivelab.robot.model`. |
+| MINOR | §3 (D5, line 79) & §4 (line 98) | `dt_s` is checked for being finite and positive, but `bool` (`True`/`False`) is not explicitly excluded. | In Python `isinstance(True, numbers.Real)`, `math.isfinite(True)`, and `True > 0` are all `True`, so `dt_s=True` would silently act as `dt_s = 1.0 s`. | Reject `bool` and non-real `dt_s` with `TypeError` (same pattern as `read_time_s` in `backend.py`), and test `dt_s=True` and a string in `tests/test_gate.py`. |
+| MINOR | §3 (lines 39–41, 67–72) | Calling `check_target(q_next)` directly inside `check_waypoint` would raise early and drop speed/acceleration/tool-speed violations when both fire together; `SafetyViolation` also does not state behaviour on an empty `reasons` list. | Keeping "every broken check in one error" across `check_waypoint` requires merging target reasons with waypoint reasons; an empty `SafetyViolation` would hide why motion stopped. | Share a private `_target_reasons(q, limits)` helper so `check_waypoint` merges all target and waypoint reasons into one `SafetyViolation`, and reject empty `reasons` in `SafetyViolation.__init__`. |
+
+**Verdict: PASS** *(0 BLOCKER, 0 MAJOR, 3 MINOR — D1–D5 are scientifically sound; ready for human approval.)*
+
 ## 6. Risks
 - **A definition that differs from the analysis or from Inc 6.** Covered by D3, which uses the analysis's definitions, and D4, where Inc 6 uses the same tool-speed function.
 - **Only the tool point and the joint origins are checked.** Links between them, the gripper fingers and any payload are not (section 6: self-collision and labware need the whole-arm check, WP1d). M1 keeps the table clear.
