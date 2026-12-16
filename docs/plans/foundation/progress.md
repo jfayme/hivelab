@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 2 / 14 increments complete (14%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 2 — Robot model (`DONE`: built `2a57317`, tested `00f5975`; awaiting Gemini's `sci-review` of step 02 commits, then Inc 3 sub-plan)
+- **Current focus:** Inc 3 — Backend contract (`PLANNED`; awaiting Gemini's sci- pre-check, then your approval, including D1-D3). Still open for Inc 2: Gemini's `sci-review` of the step 02 commits.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -25,7 +25,7 @@
 |---|---|---|---|---|---|---|---|
 | 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
 | 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
-| 3 | Backend contract | 1 · offline | Claude / Gemini | PENDING | — | — | — |
+| 3 | Backend contract | 1 · offline | Claude / Gemini | PLANNED | [03-backend-contract.md](./03-backend-contract.md) | — | — |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -71,3 +71,9 @@
   - `.gitattributes` gained two `-text` lines for the copied URDF and `LICENSE` (noted by builder); tests hash `URDF_PATH.read_bytes()`.
   - `joint1` is offset from `base_link` origin by `(-0.00034283, -0.00098683, 0.075) m` in `ReBot_Arm_RS.urdf`, so rotating `q1` preserves horizontal distance from `joint1`'s vertical axis (`origins[0, :2]`) to `1e-12 m` (distance from `(0, 0)` varies by ~1–2 mm).
 - **Remaining in this step:** Gemini (Neon at High) runs `sci-review` (diff mode) on step 02 commits (`2a57317`, `00f5975`), then human reviews diff (Phase 8).
+
+### Inc 3 — Backend contract (`PLANNED` · 2026-12-16)
+- **Sub-plan:** [03-backend-contract.md](./03-backend-contract.md)
+- **Pre-check (sci-):** awaiting Gemini (sci-review, sub-plan mode)
+- **Approved:** awaiting approval
+- **Decisions needed from you:** D1 (no `dq_rad_s` in `JointState`, add `read_time_s`), D2 (third fault class `BACKSTOP`), D3 (no `disable()`); each changes the Inc 3 card of `foundation.md` (sub-plan section 3).
