@@ -75,7 +75,16 @@ Decisions:
 ## 5. Science-Critical
 Yes. Gravity feed-forward torques go to the motors (Inc 8a) and are checked against `gravity_ff_max`; the tool pose and joint origins feed the workspace box, reach, keep-out and moving-joint floor checks (Inc 5). A wrong frame, sign or constant here would pass every later check while being wrong. Branch `sci-foundation`.
 
-**Pre-check** (sci- only, filled by Gemini with sci-review sub-plan mode): date, PASS or FIX FIRST, findings table.
+**Pre-check** (2026-12-16, Gemini, `sci-review` sub-plan mode):
+
+| Severity | Section | Issue | Why it matters | Suggested fix |
+|---|---|---|---|---|
+| MAJOR | §4 (Tests) | `joint_origins_m` is tested only for shape `(6, 3)`, finiteness, and joint 6 (`row 6`); rows 0–4 (joints 1–5) have no correctness or ordering test. | `joint_origins_m` feeds Inc 5's moving-joint floor check on joints 3–6. An off-by-one error (e.g. including `universe` as row 0) or scrambled joint order in rows 0–4 could pass all listed tests while checking the wrong links against the table. | Add rigid-body invariants covering every row: `joint_origins_m(q)[0]` (joint 1) stays constant for random `q`, and each consecutive inter-joint distance `\|\|o_{i+1} - o_i\|\|` (`i = 0..4`) stays constant and > 0 for random `q`. Clarify "row 6" as 0-indexed `origins[5]`. |
+| MINOR | §4 (Tests) | J5's zero-pose zero-torque test gives no tolerance next to J1's `1e-9 N·m`. | `ReBot_Arm_RS.urdf` stores `rpy="-1.5708 0 0"` (4 decimals, not `-π/2`) on both `joint2` and `joint5`, leaving a `7.35e-6 rad` tilt from exact vertical at `q = 0` and a real non-zero J5 torque of ~5e-6 N·m. Reusing J1's `1e-9 N·m` tolerance will fail a correct model and trigger a `BLOCKED` bounce in Mode 4. | State J5's zero-pose tolerance explicitly (e.g. `1e-4 N·m`, citing the URDF's 4-decimal `-1.5708` rounding); keep `1e-9 N·m` for J1 (`rpy="0 0 0"`). |
+| MINOR | §3 & §4 | §4 tests that the reduced model's total mass equals the full URDF's, but §3 keeps the cached model loader private and unnamed in the public interface. | Forces the tester (other model) to guess or couple to an undocumented private helper name. | Expose a small read-only helper/constant (e.g. `total_mass_kg() -> float`) in §3, or name the test-accessible helper explicitly. |
+| MINOR | §6 (Risks) | Line 82 says "Closed by the TCP rows (section 7)". | Stale cross-reference: TCP rows are in §2; §7 is `Questions for Claude`. | Change `(section 7)` to `(section 2)`. |
+
+**Verdict: FIX FIRST** — Verified against `robot_gravity.csv`, `robot_geometry.csv`, `foundation_robot_geometry_TEMPLATE.csv`, and `ReBot_Arm_RS.urdf` (SHA-256 `537a2f5a...` and total mass `6.5503 kg` match; no invented values, units and fail-closed checks are clean, URDF limits are not used, scope fits one session). Fix the 1 MAJOR and 3 MINOR items above before human approval.
 
 ## 6. Risks
 - **A wrong tool frame loads silently.** wrc found that Seeed's SDK can load a different URDF than the one passed in; Pinocchio returns an out-of-range frame index for a missing name. Covered by the sha256 test, the existence checks, and loading only `URDF_PATH`.
