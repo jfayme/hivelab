@@ -113,6 +113,18 @@ Other decisions:
 ## 5. Science-Critical
 Yes. Every safety limit reaches the gate through this loader. A row mapped to the wrong joint or field, a misread unit, or an accepted typo would put a wrong limit on the arm with no error (AGENTS.md: motion limits, speeds, workspace and stop behaviour are sci-). Branch `sci-foundation`.
 
+**Pre-check** (Gemini, 2026-12-16, `sci-review` sub-plan mode):
+
+Verified all 69 rows of `tests/known_answers/robot_limits.csv` map 1-to-1 to the 29 `RobotLimits` fields (8 per-joint `(6,)` arrays = 48 rows + 21 scalars) with matching SI/°C units and zero invented values.
+
+| Severity | Section | Issue | Why it matters | Suggested fix |
+| --- | --- | --- | --- | --- |
+| MINOR | §3 (D3, line 80) | Python 3.11+ `datetime.date.fromisoformat()` accepts compact/week ISO dates such as `"20261214"` or `"2026-W50-1"`, and blank-checking `source`/`verified_by` without `.strip()` would accept whitespace-only cells. | Minor provenance hygiene gap against the stated `YYYY-MM-DD` and non-empty provenance rules. | Pair `date.fromisoformat(s)` with an exact `YYYY-MM-DD` check (e.g. `re.fullmatch(r"\d{4}-\d{2}-\d{2}", s)`) and require `.strip() != ""` on `source` and `verified_by`. |
+| MINOR | §3 (D2, line 79; lines 91–92) | `csv.DictReader` silently puts extra columns under key `None` (e.g. an unquoted comma in `source`) and fills missing columns with `None`; similarly, `set(unit.split("\|"))` alone would accept duplicate tokens like `hold\|hold\|damp\|torque_off`. | An unquoted comma in a future edit to `source` shifts `verified_by`/`date` silently unless row width is checked explicitly before reading fields. | Parse with `csv.reader` (or check `len(row) != len(HEADER)`) to fail closed on any ragged row, and check `len(parts) == len(StopBehaviour)` alongside set equality on `fault,stop_behaviour`. |
+| MINOR | §3 (D4, lines 81–86) & §4 (line 107) | Three frame-independent consistency inequalities are not checked by D4 (`workspace_base_keepout_radius_m < workspace_reach_max_m`, `workspace_z_min_m <= park_z_clear_m <= workspace_z_max_m`, `settle_joint_error_max_rad < tracking_joint_error_max_rad`), and §4 tests only show file-based D4 checks rather than direct `RobotLimits(...)` construction. | Inc 5 still fails closed if those are inverted, so this is non-blocking, but catching them at load prevents empty workspaces or guaranteed-failing thermal parks from slipping through a typo. | Optional to add to D4 (if human agrees); in §4 tests, also verify direct `RobotLimits(...)` construction enforces `__post_init__` checks (shape `(6,)`, read-only copy, D4 invariants). |
+
+**Verdict: PASS** *(0 BLOCKER, 0 MAJOR, 3 MINOR — ready for human approval.)*
+
 ## 6. Risks
 - **A wrong mapping** (joint 1 into index 1, kp into kd). Covered by the row-by-row test, which reads the CSV independently of the loader.
 - **A plausible typo** (`workspace,x_max` 0.35 instead of 0.53) passes every check: no loader can tell. The values stay yours, and each run's provenance records the SHA-256 of the file it used (Inc 8a).
