@@ -1,0 +1,442 @@
+"""Unit, invariant, and boundary tests for ``hivelab.safety.gate``."""
+
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+
+from hivelab.arm.backend import N_JOINTS, FaultClass
+from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
+from hivelab.safety.gate import SafetyViolation, check_target, check_waypoint, tool_speed_m_s
+from hivelab.safety.limits import load_limits
+
+
+def _zero_q() -> np.ndarray:
+    return np.zeros(N_JOINTS, dtype=float)
+
+
+def test_zero_pose_passes_check_target_with_real_limits() -> None:
+    limits = load_limits()
+    q_zero = _zero_q()
+    check_target(q_zero, limits)
+
+
+@pytest.mark.parametrize("joint_idx", range(N_JOINTS))
+@pytest.mark.parametrize("bound_kind", ["min", "max"])
+def test_joint_range_exact_bound_allowed_and_beyond_refused(
+    joint_idx: int, bound_kind: str
+) -> None:
+    limits = load_limits()
+    eps = 1e-9
+    bound_field = "position_min_rad" if bound_kind == "min" else "position_max_rad"
+    bound_array = getattr(limits, bound_field)
+
+    # Exact bound may fail unrelated tool checks on some joints,
+    # but must emit no joint-range reason.
+    q_exact = _zero_q()
+    q_exact[joint_idx] = bound_array[joint_idx]
+    try:
+        check_target(q_exact, limits)
+    except SafetyViolation as exc:
+        assert exc.fault_class is FaultClass.REFUSED
+        assert not any(
+            "position_min_rad" in r or "position_max_rad" in r for r in exc.reasons
+        ), exc.reasons
+
+    q_beyond = _zero_q()
+    q_beyond[joint_idx] = bound_array[joint_idx] + (-eps if bound_kind == "min" else eps)
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_target(q_beyond, limits)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any(
+        f"joint{joint_idx + 1}" in r and bound_field in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+
+def test_tool_box_bounds_at_zero_pose_and_1e9_beyond() -> None:
+    limits = load_limits()
+    q_zero = _zero_q()
+    tool_xyz = fk_tcp(q_zero)[:3, 3]
+    eps = 1e-9
+
+    # Move each workspace box boundary to the zero pose's coordinate (keeping D4 valid).
+    cases = [
+        ("workspace_x_min_m", {"workspace_x_min_m": float(tool_xyz[0])}, +eps),
+        ("workspace_x_max_m", {"workspace_x_max_m": float(tool_xyz[0])}, -eps),
+        ("workspace_y_min_m", {"workspace_y_min_m": float(tool_xyz[1])}, +eps),
+        ("workspace_y_max_m", {"workspace_y_max_m": float(tool_xyz[1])}, -eps),
+        ("workspace_z_min_m", {"workspace_z_min_m": float(tool_xyz[2])}, +eps),
+        (
+            "workspace_z_max_m",
+            {"workspace_z_max_m": float(tool_xyz[2]), "park_z_clear_m": float(tool_xyz[2])},
+            -eps,
+        ),
+    ]
+
+    for field_name, at_pose_kwargs, delta in cases:
+        limits_at = dataclasses.replace(limits, **at_pose_kwargs)
+        check_target(q_zero, limits_at)
+
+        beyond_kwargs = dict(at_pose_kwargs)
+        beyond_kwargs[field_name] = at_pose_kwargs[field_name] + delta
+        if "park_z_clear_m" in beyond_kwargs:
+            beyond_kwargs["park_z_clear_m"] = beyond_kwargs[field_name]
+        limits_beyond = dataclasses.replace(limits, **beyond_kwargs)
+        with pytest.raises(SafetyViolation) as exc_info:
+            check_target(q_zero, limits_beyond)
+        assert exc_info.value.fault_class is FaultClass.REFUSED
+        assert any(field_name in r for r in exc_info.value.reasons), exc_info.value.reasons
+
+
+def test_tool_radius_bounds_at_zero_pose_and_1e9_beyond() -> None:
+    limits = load_limits()
+    q_zero = _zero_q()
+    tool_xyz = fk_tcp(q_zero)[:3, 3]
+    radius_m = math.hypot(float(tool_xyz[0]), float(tool_xyz[1]))
+    eps = 1e-9
+
+    for field_name, delta in [
+        ("workspace_base_keepout_radius_m", +eps),
+        ("workspace_reach_max_m", -eps),
+    ]:
+        limits_at = dataclasses.replace(limits, **{field_name: radius_m})
+        check_target(q_zero, limits_at)
+
+        limits_beyond = dataclasses.replace(limits, **{field_name: radius_m + delta})
+        with pytest.raises(SafetyViolation) as exc_info:
+            check_target(q_zero, limits_beyond)
+        assert exc_info.value.fault_class is FaultClass.REFUSED
+        assert any(field_name in r for r in exc_info.value.reasons), exc_info.value.reasons
+
+
+def test_joint_floor_and_gravity_cap_at_zero_pose_and_1e9_beyond() -> None:
+    limits = load_limits()
+    q_zero = _zero_q()
+    eps = 1e-9
+
+    # Moving-joint floor on joints 3-6 (rows 2..5).
+    min_j3_j6_z = float(joint_origins_m(q_zero)[2:, 2].min())
+    limits_floor_at = dataclasses.replace(limits, workspace_joint_z_min_m=min_j3_j6_z)
+    check_target(q_zero, limits_floor_at)
+
+    limits_floor_beyond = dataclasses.replace(limits, workspace_joint_z_min_m=min_j3_j6_z + eps)
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_target(q_zero, limits_floor_beyond)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any("workspace_joint_z_min_m" in r for r in exc_info.value.reasons)
+
+    # Gravity feed-forward cap on J3 (nonzero gravity at the zero pose).
+    tau_zero = gravity_torque_nm(q_zero)
+    cap_at = limits.gravity_ff_max_nm.copy()
+    cap_at[2] = abs(float(tau_zero[2]))
+    check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_at))
+
+    cap_beyond = limits.gravity_ff_max_nm.copy()
+    cap_beyond[2] = abs(float(tau_zero[2])) - eps
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_beyond))
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any("joint3" in r and "gravity_ff_max_nm" in r for r in exc_info.value.reasons)
+
+
+def test_seeded_pose_with_tool_valid_and_joint4_below_floor_is_refused() -> None:
+    limits = load_limits()
+    rng = np.random.default_rng(0)
+
+    # Search deterministically inside joint ranges for a pose where tool checks pass
+    # (box, radius) and gravity is in caps, while joint 4 dips below workspace_joint_z_min_m.
+    found_q: np.ndarray | None = None
+    for _ in range(50_000):
+        q = rng.uniform(limits.position_min_rad, limits.position_max_rad)
+        tool_xyz = fk_tcp(q)[:3, 3]
+        in_box = (
+            limits.workspace_x_min_m <= tool_xyz[0] <= limits.workspace_x_max_m
+            and limits.workspace_y_min_m <= tool_xyz[1] <= limits.workspace_y_max_m
+            and limits.workspace_z_min_m <= tool_xyz[2] <= limits.workspace_z_max_m
+        )
+        if not in_box:
+            continue
+        radius = math.hypot(float(tool_xyz[0]), float(tool_xyz[1]))
+        if not (limits.workspace_base_keepout_radius_m <= radius <= limits.workspace_reach_max_m):
+            continue
+        j4_z = float(joint_origins_m(q)[3, 2])
+        if j4_z < limits.workspace_joint_z_min_m:
+            found_q = q
+            break
+
+    assert found_q is not None, "expected seeded search to find a low-joint-4 pose"
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_target(found_q, limits)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any(
+        "joint4" in r and "workspace_joint_z_min_m" in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+
+def test_check_waypoint_hold_passes() -> None:
+    limits = load_limits()
+    q_zero = _zero_q()
+    dq_zero = _zero_q()
+    check_waypoint(q_zero, dq_zero, q_zero, dq_zero, 0.02, limits)
+
+
+def test_check_waypoint_commanded_speed_boundary() -> None:
+    limits = load_limits()
+    dt_s = 0.02
+    eps = 1e-9
+    v_cap = float(limits.velocity_max_rad_s[0])
+
+    q_zero = _zero_q()
+    dq_prev = _zero_q()
+    dq_prev[0] = v_cap
+
+    dq_at = _zero_q()
+    dq_at[0] = v_cap
+    check_waypoint(q_zero, dq_prev, q_zero, dq_at, dt_s, limits)
+
+    dq_over = _zero_q()
+    dq_over[0] = v_cap + eps
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_waypoint(q_zero, dq_prev, q_zero, dq_over, dt_s, limits)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any(
+        "commanded speed" in r and "velocity_max_rad_s" in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+
+def test_check_waypoint_step_speed_boundary() -> None:
+    limits = load_limits()
+    dt_s = 0.02
+    eps = 1e-9
+    v_cap = float(limits.velocity_max_rad_s[0])
+
+    q_prev = _zero_q()
+    dq_zero = _zero_q()
+
+    # Keep step speed at v_cap with dq = 0 (acceleration = 0, tool speed < tcp_speed_max).
+    q_at = _zero_q()
+    q_at[0] = v_cap * dt_s
+    check_waypoint(q_prev, dq_zero, q_at, dq_zero, dt_s, limits)
+
+    q_over = _zero_q()
+    q_over[0] = (v_cap + eps) * dt_s
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_waypoint(q_prev, dq_zero, q_over, dq_zero, dt_s, limits)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any(
+        "step speed" in r and "velocity_max_rad_s" in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+
+def test_check_waypoint_acceleration_boundary() -> None:
+    limits = load_limits()
+    dt_s = 0.02
+    eps = 1e-9
+    a_cap = float(limits.acceleration_max_rad_s2[0])
+
+    q_zero = _zero_q()
+    dq_prev = _zero_q()
+
+    dq_at = _zero_q()
+    dq_at[0] = a_cap * dt_s
+    check_waypoint(q_zero, dq_prev, q_zero, dq_at, dt_s, limits)
+
+    dq_over = _zero_q()
+    dq_over[0] = (a_cap + eps) * dt_s
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_waypoint(q_zero, dq_prev, q_zero, dq_over, dt_s, limits)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any(
+        "acceleration" in r and "acceleration_max_rad_s2" in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+
+def test_check_waypoint_tool_speed_boundary() -> None:
+    limits = load_limits()
+    dt_s = 0.02
+    eps = 1e-9
+    theta_rad = 0.005  # q_step / dt = 0.25 rad/s, below joint velocity_max_rad_s
+
+    q_prev = _zero_q()
+    q_next = _zero_q()
+    q_next[0] = theta_rad
+    dq = _zero_q()
+    dq[0] = theta_rad / dt_s
+
+    speed = tool_speed_m_s(q_prev, q_next, dt_s)
+    limits_at = dataclasses.replace(limits, tcp_speed_max_m_s=speed)
+    check_waypoint(q_prev, dq, q_next, dq, dt_s, limits_at)
+
+    limits_over = dataclasses.replace(limits, tcp_speed_max_m_s=speed - eps)
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_waypoint(q_prev, dq, q_next, dq, dt_s, limits_over)
+    assert exc_info.value.fault_class is FaultClass.REFUSED
+    assert any(
+        "tool speed" in r and "tcp_speed_max_m_s" in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+
+@pytest.mark.parametrize("theta_rad", [0.005, 0.2, -0.15])
+def test_tool_speed_m_s_matches_exact_joint1_chord_formula(theta_rad: float) -> None:
+    dt_s = 0.02
+    q_prev = np.array([0.1, 0.5, 1.0, -0.3, 0.4, -0.2], dtype=float)
+    q_next = q_prev.copy()
+    q_next[0] += theta_rad
+
+    # Turning joint 1 moves the tool along a horizontal circle around joint 1's axis.
+    j1_xy_m = joint_origins_m(q_prev)[0, :2]
+    tcp_xy_m = fk_tcp(q_prev)[:2, 3]
+    radius_m = float(np.hypot(*(tcp_xy_m - j1_xy_m)))
+    expected_m_s = 2.0 * radius_m * abs(math.sin(theta_rad / 2.0)) / dt_s
+
+    assert tool_speed_m_s(q_prev, q_next, dt_s) == pytest.approx(expected_m_s, abs=1e-9, rel=0.0)
+
+
+def test_multiple_violations_are_aggregated_into_one_error() -> None:
+    limits = load_limits()
+
+    # Two broken target checks.
+    q_bad = _zero_q()
+    q_bad[0] = limits.position_max_rad[0] + 0.1
+    q_bad[1] = limits.position_min_rad[1] - 0.1
+    with pytest.raises(SafetyViolation) as exc_target:
+        check_target(q_bad, limits)
+    assert len(exc_target.value.reasons) >= 2
+    assert any("joint1" in r and "position_max_rad" in r for r in exc_target.value.reasons)
+    assert any("joint2" in r and "position_min_rad" in r for r in exc_target.value.reasons)
+
+    # Target failure + speed failure in one check_waypoint call.
+    q_prev = _zero_q()
+    dq_prev = _zero_q()
+    dq_bad = _zero_q()
+    dq_bad[0] = limits.velocity_max_rad_s[0] + 0.1
+    with pytest.raises(SafetyViolation) as exc_wp:
+        check_waypoint(q_prev, dq_prev, q_bad, dq_bad, 0.02, limits)
+    assert exc_wp.value.fault_class is FaultClass.REFUSED
+    assert any("position_max_rad" in r for r in exc_wp.value.reasons)
+    assert any("commanded speed" in r for r in exc_wp.value.reasons)
+
+
+def test_safety_violation_validates_reasons_and_fault_class() -> None:
+    with pytest.raises(ValueError):
+        SafetyViolation([], FaultClass.REFUSED)
+    with pytest.raises(TypeError):
+        SafetyViolation(["bad"], "refused")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_val", [np.nan, np.inf, -np.inf])
+def test_non_finite_q_or_dq_raises_safety_violation(bad_val: float) -> None:
+    limits = load_limits()
+    q_bad = _zero_q()
+    q_bad[2] = bad_val
+
+    with pytest.raises(SafetyViolation) as exc_target:
+        check_target(q_bad, limits)
+    assert exc_target.value.fault_class is FaultClass.REFUSED
+
+    q_ok = _zero_q()
+    dq_bad = _zero_q()
+    dq_bad[1] = bad_val
+    for args in [
+        (q_bad, q_ok, q_ok, q_ok),
+        (q_ok, dq_bad, q_ok, q_ok),
+        (q_ok, q_ok, q_bad, q_ok),
+        (q_ok, q_ok, q_ok, dq_bad),
+    ]:
+        with pytest.raises(SafetyViolation) as exc_wp:
+            check_waypoint(*args, 0.02, limits)
+        assert exc_wp.value.fault_class is FaultClass.REFUSED
+
+
+@pytest.mark.parametrize("bad_shape", [(5,), (7,), (6, 1)])
+def test_wrong_shape_raises_value_error(bad_shape: tuple[int, ...]) -> None:
+    limits = load_limits()
+    bad = np.zeros(bad_shape, dtype=float)
+    q_ok = _zero_q()
+
+    with pytest.raises(ValueError):
+        check_target(bad, limits)
+    with pytest.raises(ValueError):
+        tool_speed_m_s(bad, q_ok, 0.02)
+    with pytest.raises(ValueError):
+        tool_speed_m_s(q_ok, bad, 0.02)
+    for idx in range(4):
+        args = [q_ok, q_ok, q_ok, q_ok]
+        args[idx] = bad
+        with pytest.raises(ValueError):
+            check_waypoint(*args, 0.02, limits)
+
+
+@pytest.mark.parametrize(
+    "bad_array",
+    [
+        [True] * N_JOINTS,
+        np.array([True] * N_JOINTS, dtype=bool),
+        ["0.0"] * N_JOINTS,
+    ],
+)
+def test_bool_or_string_array_raises_type_error(bad_array: object) -> None:
+    limits = load_limits()
+    q_ok = _zero_q()
+
+    with pytest.raises(TypeError):
+        check_target(bad_array, limits)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        tool_speed_m_s(bad_array, q_ok, 0.02)  # type: ignore[arg-type]
+    for idx in range(4):
+        args: list[object] = [q_ok, q_ok, q_ok, q_ok]
+        args[idx] = bad_array
+        with pytest.raises(TypeError):
+            check_waypoint(*args, 0.02, limits)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_dt", [0.0, -0.02, float("nan"), float("inf"), float("-inf")])
+def test_invalid_dt_raises_value_error(bad_dt: float) -> None:
+    limits = load_limits()
+    q_ok = _zero_q()
+
+    with pytest.raises(ValueError):
+        check_waypoint(q_ok, q_ok, q_ok, q_ok, bad_dt, limits)
+    with pytest.raises(ValueError):
+        tool_speed_m_s(q_ok, q_ok, bad_dt)
+
+
+@pytest.mark.parametrize("bad_dt", [True, False, np.bool_(True), "0.02", None])
+def test_bool_or_non_real_dt_raises_type_error(bad_dt: object) -> None:
+    limits = load_limits()
+    q_ok = _zero_q()
+
+    with pytest.raises(TypeError):
+        check_waypoint(q_ok, q_ok, q_ok, q_ok, bad_dt, limits)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        tool_speed_m_s(q_ok, q_ok, bad_dt)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad_val", [np.nan, np.inf, -np.inf])
+def test_tool_speed_m_s_non_finite_q_raises_value_error(bad_val: float) -> None:
+    q_ok = _zero_q()
+    q_bad = _zero_q()
+    q_bad[0] = bad_val
+
+    with pytest.raises(ValueError):
+        tool_speed_m_s(q_bad, q_ok, 0.02)
+    with pytest.raises(ValueError):
+        tool_speed_m_s(q_ok, q_bad, 0.02)
+
+
+def test_inputs_are_unchanged_after_calls() -> None:
+    limits = load_limits()
+    q_prev = np.array([0.0, 0.1, 0.2, 0.0, 0.0, 0.0], dtype=float)
+    dq_prev = np.array([0.05, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
+    q_next = np.array([0.001, 0.1, 0.2, 0.0, 0.0, 0.0], dtype=float)
+    dq_next = np.array([0.05, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
+
+    originals = [arr.copy() for arr in (q_prev, dq_prev, q_next, dq_next)]
+
+    check_target(q_next, limits)
+    assert tool_speed_m_s(q_prev, q_next, 0.02) >= 0.0
+    check_waypoint(q_prev, dq_prev, q_next, dq_next, 0.02, limits)
+
+    for arr, orig in zip((q_prev, dq_prev, q_next, dq_next), originals, strict=True):
+        np.testing.assert_array_equal(arr, orig)
