@@ -3,11 +3,11 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 4 / 14 increments complete (29%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 4 — Limits loader (`DONE`: built `7e91db1` + `d6b93e9`, tested `0094603`; awaiting `sci-review` of step 04 commits, then Inc 5 sub-plan)
+- **Current focus:** Inc 5a — Safety gate, targets and waypoints (`PLANNED`; sub-plan awaiting Gemini's pre-check, then your approval of D1-D5). Inc 4 `DONE`, its sci-review SAFE TO MERGE.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
-- **Open before Inc 5:** question 10 (measured-speed threshold); `feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`
+- **Open before Inc 5b:** question 10 (measured-speed threshold), needed by `check_state` only; 5a does not need it. (`feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`.)
 
 ## Gate Status
 
@@ -27,7 +27,7 @@
 | 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | DONE | [03-backend-contract.md](./03-backend-contract.md) | `46295d0`, `38280a0`, `c7a6431` | `pytest tests/test_backend_contract.py`: 87 passed; fast suite: 117 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | DONE | [04-limits-loader.md](./04-limits-loader.md) | `7e91db1`, `d6b93e9`, `0094603` | `pytest tests/test_limits.py`: 41 passed; fast suite: 178 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
-| 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
+| 5 | Safety gate (split into 5a targets and waypoints, 5b feedback checks: proposed, D1 of the 5a sub-plan) | 1 · offline | Claude / Gemini | PLANNED (5a) | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PENDING | — | — | — |
 | 8a | `move_joints` command | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -117,4 +117,11 @@
   - Pre-check note 3 (three more orderings: keep-out radius below reach, `park,z_clear` inside the z range, settle tolerance below tracking tolerance) was approved by you after `7e91db1` and added in `d6b93e9`.
   - For the tester: the pre-check also asks for tests of a direct `RobotLimits(...)` construction (shape (6,), read-only copy, the D4 checks); covered in `tests/test_limits.py`.
   - Two writers at once: Gemini ran the step 02/03 follow-up while Inc 4 was built (`e8cc923` picked up `Approved:`), and Claude committed `d6b93e9` while Gemini was finishing `tests/test_limits.py` (`d6b93e9` picked up the initial `tests/test_limits.py` before `0094603` added the 3 new ordering tests). Nothing conflicted; wait for the active writer's commit before starting the next session.
-- **Remaining in this step:** Gemini (Neon at High) runs `sci-review` (diff mode) on step 04 commits (`7e91db1`, `d6b93e9`, `0094603`), then your diff review (phase 8).
+- **Step sci-review (Gemini, diff mode, 2026-12-16):** SAFE TO MERGE (0 BLOCKER, 0 MAJOR, 2 MINOR) on `7e91db1`, `d6b93e9` and `0094603`. MINOR: (1) `limits.py` lines 173-191: a direct `RobotLimits(...)` construction converts bool or string arrays with `np.array(..., dtype=np.float64)`, lets bool scalars pass the finite and positive checks, and does not check that `fault_stop_behaviour` is a `StopBehaviour`. `load_limits` is not affected, because every CSV value passes through `_finite_float` or `StopBehaviour(...)` first. (2) `test_limits.py` lines 342-368: the `park,z_clear` test covers only the upper bound, and the direct-construction test checks three D4 rules but not the three orderings added in `d6b93e9`. Proposed follow-up, awaiting your go-ahead: Claude makes `RobotLimits.__post_init__` refuse bool and non-numeric values and a non-`StopBehaviour` stop behaviour; Gemini adds the `park,z_clear` lower-bound case and tests for those type checks.
+- **Remaining in this step:** your diff review (phase 8).
+
+### Inc 5a — Safety gate, targets and waypoints (`PLANNED` · 2026-12-16)
+- **Sub-plan:** [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md)
+- **Pre-check (sci-):** pending (Gemini)
+- **Approved:** awaiting the pre-check, then your approval
+- **Decisions for you:** D1 split Inc 5 into 5a (`check_target`, `check_waypoint`, `tool_speed_m_s`) and 5b (`check_state`, after question 10), 14 to 15 increments; D2 every 5a refusal is `STOP_AND_ALERT`; D3 the definitions of the 2026-12-14 limits analysis (radius from `base_link`'s z axis, inclusive bounds, floor on joints 3-6); D4 tool speed as chord speed, shared with Inc 6; D5 malformed input raises `ValueError`/`TypeError`, NaN or inf raises `SafetyViolation`.
