@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 3 / 14 increments complete (21%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 4 — Limits loader (`PLANNED`; D1-D4 accepted, awaiting Gemini's pre-check). In parallel: the step 02 and 03 minor-findings follow-up (Claude's part done in `bae2e95`, Gemini's tests to do)
+- **Current focus:** Inc 4 — Limits loader (`PLANNED`; D1-D4 accepted, pre-check `PASS` in `f0cef32`, awaiting your approval). Step 02 & 03 minor-findings follow-up `DONE` (`bae2e95`, `eddbebc`)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -92,18 +92,18 @@
 - **Step sci-review (Gemini, diff mode, 2026-12-16):** SAFE TO MERGE (0 BLOCKER, 0 MAJOR, 2 MINOR) on `46295d0` and `38280a0`. MINOR: (1) the comment in `backend.py` lines 42-44 says "safe" casting rejects a uint64 value above the int64 range, but it rejects every uint64 array, whatever its values (fail-closed either way); (2) `test_backend_contract.py` lines 208-209 assert `StopBehaviour.HOLD` instead of the row's `expected` value, so a deliberate change of `fault,stop_behaviour` would fail the test. Scope: the review did not cover the rename `c7a6431` (its checklist names `FaultClass (A, B, BACKSTOP)`); the rename changes labels only and is left to your diff review. Follow-up approved by you on 2026-12-16: see the next section.
 - **Remaining in this step:** your diff review (phase 8), including `c7a6431`.
 
-### Follow-up — sci-review minor findings, steps 02 and 03 (`IN PROGRESS` · 2026-12-16)
+### Follow-up — sci-review minor findings, steps 02 and 03 (`DONE` · 2026-12-16)
 - **Approved:** by you on 2026-12-16 (all five MINOR findings; Claude fixes the code, Gemini the tests, so tests of Claude's code stay with the other model).
 - **Done (Claude), `bae2e95`:** step 02 finding 1: `_load_model` now checks `nq == nv == 6` and `existFrame(TCP_FRAME)` on the reduced model it returns (the names alone do not fix the size: Pinocchio gives a URDF "continuous" joint nq = 2, nv = 1, checked). Step 02 finding 2: `_checked_q` raises `TypeError` for bool, string or object input and still accepts integer and float input; the module docstring says so. Step 03 finding 1: the `backend.py` comment now says "safe" casting refuses every uint64 array, whatever its values. Verification: `pytest -q -m "not slow and not hardware"`: `117 passed, 1 skipped, 2 warnings`; `ruff check .`: `All checks passed!`; `ruff format --check .`: `41 files already formatted`; pre-commit on the staged files: all passed. Sanity run (not a test): reduced model nq = nv = 6 with the tool frame present; `gravity_torque_nm([0]*6)` = [0, 1.0229, 6.9806, 1.8773, 0, -0.0252] N·m, unchanged; `[True]*6`, `["0.5"]*6` and an object array raise `TypeError`.
-- **To do (Gemini, Hydrogen at High), tests only, then record here:**
-  1. Step 02 finding 3, `tests/test_robot_model.py::test_joint_origins_order_and_chain_invariance`: remove the chance failure. For a random pose, an origin downstream of joint k can lie within 1e-6 m of joint k's axis (for example joint 6 near joint 1's axis), and a 0.2 rad step then moves it by less than the 1e-6 m threshold. Keep checking, for random poses, that joints 1..k do not move. Make the check that joints k+1..6 do move independent of where a random pose lands: for example, check it at fixed poses where every downstream origin is clearly off the axis, or skip poses closer to the axis than a stated distance. No threshold may be loosened to make a failure pass.
-  2. Step 02 finding 2: a test that `fk_tcp`, `joint_origins_m` and `gravity_torque_nm` raise `TypeError` for bool angles, string angles (`"0.5"`) and an object array, and that an integer list (`[0] * 6`) gives the same result as `np.zeros(6)`.
-  3. Step 03 finding 2, `tests/test_backend_contract.py::test_stop_behaviour_matches_known_answers_csv`: compare the parsed value with the row's `expected` (`parsed.value == row["expected"]`) instead of `StopBehaviour.HOLD`, so the test keeps passing if you deliberately change the row.
-  4. While writing them, confirm that `bae2e95` resolves step 02 findings 1-2 and step 03 finding 1, and note it here.
-  - Then run `pytest -q -m "not slow and not hardware"`, `ruff check .`, `ruff format --check .` and pre-commit on the staged files; commit; set this section `DONE` with the SHAs and the output (or `BLOCKED` with the failures). Do not push: the first push of `sci-foundation` waits for the human's decision.
+- **Done (Gemini), `eddbebc`:**
+  1. Confirmed `bae2e95` resolves step 02 findings 1–2 (`_load_model` checks `nq == nv == 6` and `existFrame(TCP_FRAME)` on the reduced model; `_checked_q` rejects bool, string and object inputs with `TypeError` while keeping int/float support) and step 03 finding 1 (`backend.py` comment accurately describes dtype-level `"safe"` rejection of `uint64`).
+  2. Step 02 finding 3 (`tests/test_robot_model.py`): kept upstream-invariance (`<= 1e-12`) across random Hypothesis poses in `test_joint_origins_order_and_chain_invariance`, and moved the `> 1e-6 m` downstream-motion check into `test_joint_origins_downstream_move_at_fixed_poses` at 3 fixed non-singular poses (no thresholds loosened).
+  3. Step 02 finding 2 (`tests/test_robot_model.py`): added `test_non_numeric_and_bool_q_raises_type_error` (bool list, bool ndarray, string list, object ndarray across `fk_tcp`, `joint_origins_m`, `gravity_torque_nm`) and `test_integer_list_q_matches_float_zeros` (`[0] * 6` matches `np.zeros(6)`).
+  4. Step 03 finding 2 (`tests/test_backend_contract.py`): updated `test_stop_behaviour_matches_known_answers_csv` to assert `isinstance(parsed, StopBehaviour)` and `parsed.value == row["expected"]` (instead of hardcoding `StopBehaviour.HOLD`), and added `np.arange(N_JOINTS, dtype=np.uint64)` to `test_joint_state_rejects_float_and_overflowing_int_fields`.
+- **Verification (tests):** `pytest -q -m "not slow and not hardware"`: `137 passed, 1 skipped, 2 warnings in 3.11s` (skipped test is Inc 2 `test_fk_tcp_known_answers`, pending Gate 3 TCP rows); `ruff check .`: `All checks passed!`; `ruff format --check .`: `41 files already formatted`; `pre-commit run --files tests/test_robot_model.py tests/test_backend_contract.py`: all hooks passed. Not pushed (awaiting human decision on first push of `sci-foundation`).
 
 ### Inc 4 — Limits loader (`PLANNED` · 2026-12-16)
 - **Sub-plan:** [04-limits-loader.md](./04-limits-loader.md)
-- **Pre-check (sci-):** pending (Gemini)
-- **Approved:** awaiting the pre-check (a sci- step is approved for the build only after a PASS)
+- **Pre-check (sci-):** PASS (Gemini, `f0cef32`: 0 BLOCKER, 0 MAJOR, 3 MINOR)
+- **Approved:** 2026-12-16 (D1-D4 unchanged by the pre-check)
 - **Decisions:** D1 named fields; D2 unit column checked; D3 tolerance 0 and provenance filled; D4 contradictory values refused at load: accepted by you on 2026-12-16, before the pre-check. If the pre-check changes any of them, they come back to you. Question 10's row, if any, arrives with Inc 5.
