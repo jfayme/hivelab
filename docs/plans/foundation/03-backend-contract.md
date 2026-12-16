@@ -118,6 +118,12 @@ Yes. The contract fixes the stop behaviours and fault classes that decide whethe
 - MINOR, Inc 10 "a stale snapshot raises": applied in §4 step 2's alignment list (stale returned with its age; unseen motor `age_s = inf`).
 - MINOR, bool arrays: applied (bool and non-numeric rejected with `TypeError` in every array field) with a test bullet.
 
+**Re-check** (Gemini, 2026-12-16, verifying commit `86b78ee`):
+- All 1 MAJOR and 3 MINOR findings above are verified resolved in §3 and §4.
+- New decision **D4** (`enable(tau_ff_nm)`) is scientifically sound: J3's 6.981 N·m zero-pose torque matches `tests/known_answers/robot_gravity.csv`, `kp = 100 N·m/rad` and `settle,joint_error_max = 0.01 rad` match `tests/known_answers/robot_limits.csv`, and keeping gravity computation + `gravity_ff_max` checking on the caller/gate side preserves the single-gate architecture.
+- One build-time note (non-blocking): in `enable(tau_ff_nm)`'s docstring in `backend.py`, state the same shape `(6,)`, finite, and motor protocol range `ValueError` (never clamping) check that `command_position` states.
+- **Verdict: PASS** *(ready for human approval of the sub-plan and D4).*
+
 ## 6. Risks
 - **A mutable reading.** If an array inside `JointState` stayed writable, a caller could change a reading after the gate checked it. Covered by the read-only and copy tests.
 - **Silent truncation.** A float sequence number cast to int would hide a backwards or repeated sequence. Covered by the `TypeError` rule.
