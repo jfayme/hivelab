@@ -7,7 +7,7 @@ dependencies:
   - pinocchio=3.9 # conda-forge build includes coal and win-64 wheels (ADR-0003)
   - pytest
   - hypothesis
-  - ruff
+  - ruff=0.17.7  # keep equal to the ruff-pre-commit rev in .pre-commit-config.yaml
   - pre-commit
   - pip
   - pip:
