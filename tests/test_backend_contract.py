@@ -1,0 +1,248 @@
+"""Unit and contract tests for ``hivelab.arm.backend``."""
+
+import csv
+import dataclasses
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from hivelab.arm.backend import (
+    N_JOINTS,
+    ArmBackend,
+    FaultClass,
+    JointState,
+    StopBehaviour,
+)
+
+_KNOWN_ANSWERS_DIR = Path(__file__).resolve().parent / "known_answers"
+_FLOAT_FIELD_NAMES = ("q_rad", "torque_nm", "temp_c", "age_s")
+_INT_FIELD_NAMES = ("seq", "fault_flags")
+_ARRAY_FIELD_NAMES = (*_FLOAT_FIELD_NAMES, *_INT_FIELD_NAMES)
+
+
+def _make_state(**overrides: object) -> JointState:
+    """Build a valid JointState, replacing any named fields from ``overrides``."""
+    defaults: dict[str, object] = {
+        "q_rad": np.linspace(-0.5, 0.5, N_JOINTS),
+        "torque_nm": np.zeros(N_JOINTS, dtype=float),
+        "temp_c": np.full(N_JOINTS, 35.0),
+        "age_s": np.full(N_JOINTS, 0.01),
+        "seq": np.arange(1, N_JOINTS + 1, dtype=np.int64),
+        "fault_flags": np.zeros(N_JOINTS, dtype=np.int64),
+        "read_time_s": 100.0,
+    }
+    defaults.update(overrides)
+    return JointState(**defaults)
+
+
+def _load_stop_behaviour_row() -> dict[str, str]:
+    limits_path = _KNOWN_ANSWERS_DIR / "robot_limits.csv"
+    with limits_path.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row["input"] == "fault" and row["quantity"] == "stop_behaviour":
+                return row
+    raise AssertionError("fault,stop_behaviour row missing from robot_limits.csv")
+
+
+def test_n_joints_is_six() -> None:
+    assert N_JOINTS == 6
+
+
+def test_joint_state_builds_from_lists_and_arrays() -> None:
+    list_state = JointState(
+        q_rad=[0, 1, 2, 3, 4, 5],
+        torque_nm=[0.1, -0.2, 0.3, -0.4, 0.5, -0.6],
+        temp_c=[30, 31, 32, 33, 34, 35],
+        age_s=[0.01, 0.02, 0.01, 0.01, 0.02, 0.01],
+        seq=[10, 11, 12, 13, 14, 15],
+        fault_flags=[0, 0, 1, 0, 0, 0],
+        read_time_s=12.5,
+    )
+    array_state = JointState(
+        q_rad=np.zeros(N_JOINTS, dtype=np.float32),
+        torque_nm=np.ones(N_JOINTS, dtype=np.float64),
+        temp_c=np.full(N_JOINTS, 40, dtype=np.int32),
+        age_s=np.zeros(N_JOINTS, dtype=np.float32),
+        seq=np.arange(N_JOINTS, dtype=np.int32),
+        fault_flags=np.zeros(N_JOINTS, dtype=np.uint16),
+        read_time_s=np.float64(25.0),
+    )
+
+    for state in (list_state, array_state):
+        for name in _FLOAT_FIELD_NAMES:
+            arr = getattr(state, name)
+            assert isinstance(arr, np.ndarray)
+            assert arr.shape == (N_JOINTS,)
+            assert arr.dtype == np.float64
+        for name in _INT_FIELD_NAMES:
+            arr = getattr(state, name)
+            assert isinstance(arr, np.ndarray)
+            assert arr.shape == (N_JOINTS,)
+            assert np.issubdtype(arr.dtype, np.integer)
+        assert type(state.read_time_s) is float
+
+
+@pytest.mark.parametrize("field_name", _ARRAY_FIELD_NAMES)
+@pytest.mark.parametrize("bad_shape", [(5,), (7,), (6, 1)])
+def test_joint_state_rejects_wrong_shapes(field_name: str, bad_shape: tuple[int, ...]) -> None:
+    bad_value = (
+        np.zeros(bad_shape, dtype=np.int64)
+        if field_name in _INT_FIELD_NAMES
+        else np.zeros(bad_shape, dtype=float)
+    )
+    with pytest.raises(ValueError):
+        _make_state(**{field_name: bad_value})
+
+
+@pytest.mark.parametrize("field_name", _INT_FIELD_NAMES)
+@pytest.mark.parametrize(
+    "bad_values",
+    [
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        np.array([1.5, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=float),
+        np.array([2**63, 0, 0, 0, 0, 0], dtype=np.uint64),
+    ],
+)
+def test_joint_state_rejects_float_and_overflowing_int_fields(
+    field_name: str, bad_values: object
+) -> None:
+    with pytest.raises(TypeError):
+        _make_state(**{field_name: bad_values})
+
+
+@pytest.mark.parametrize("field_name", _FLOAT_FIELD_NAMES)
+@pytest.mark.parametrize("extreme_value", [np.nan, np.inf, -np.inf, 1e300, -1e300])
+def test_joint_state_accepts_non_finite_and_extreme_float_values(
+    field_name: str, extreme_value: float
+) -> None:
+    values = np.zeros(N_JOINTS, dtype=float)
+    values[2] = extreme_value
+    state = _make_state(**{field_name: values})
+    stored = getattr(state, field_name)
+    if np.isnan(extreme_value):
+        assert np.isnan(stored[2])
+    else:
+        assert stored[2] == extreme_value
+
+
+@pytest.mark.parametrize("field_name", _ARRAY_FIELD_NAMES)
+def test_joint_state_rejects_bool_arrays(field_name: str) -> None:
+    bool_values = np.array([True, False, True, False, True, False], dtype=bool)
+    with pytest.raises(TypeError):
+        _make_state(**{field_name: bool_values})
+    with pytest.raises(TypeError):
+        _make_state(**{field_name: bool_values.tolist()})
+
+
+@pytest.mark.parametrize("field_name", _ARRAY_FIELD_NAMES)
+def test_joint_state_rejects_string_arrays(field_name: str) -> None:
+    with pytest.raises(TypeError):
+        _make_state(**{field_name: ["1", "2", "3", "4", "5", "6"]})
+
+
+@pytest.mark.parametrize("bad_time", [float("nan"), float("inf"), float("-inf"), np.nan, np.inf])
+def test_read_time_s_rejects_non_finite(bad_time: float) -> None:
+    with pytest.raises(ValueError):
+        _make_state(read_time_s=bad_time)
+
+
+@pytest.mark.parametrize("bad_time", [True, False, "10.0", None, [10.0]])
+def test_read_time_s_rejects_bool_and_non_real(bad_time: object) -> None:
+    with pytest.raises(TypeError):
+        _make_state(read_time_s=bad_time)
+
+
+def test_read_time_s_accepts_int_and_stores_float() -> None:
+    state = _make_state(read_time_s=42)
+    assert state.read_time_s == 42.0
+    assert type(state.read_time_s) is float
+
+
+@pytest.mark.parametrize("field_name", (*_ARRAY_FIELD_NAMES, "read_time_s"))
+def test_joint_state_is_frozen(field_name: str) -> None:
+    state = _make_state()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(state, field_name, getattr(state, field_name))
+
+
+@pytest.mark.parametrize("field_name", _ARRAY_FIELD_NAMES)
+def test_joint_state_arrays_are_read_only(field_name: str) -> None:
+    state = _make_state()
+    arr = getattr(state, field_name)
+    assert arr.flags.writeable is False
+    with pytest.raises(ValueError):
+        arr[0] = 0
+
+
+def test_joint_state_copies_caller_arrays_without_locking_them() -> None:
+    caller_arrays: dict[str, np.ndarray] = {
+        "q_rad": np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6], dtype=float),
+        "torque_nm": np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=float),
+        "temp_c": np.array([30.0, 31.0, 32.0, 33.0, 34.0, 35.0], dtype=float),
+        "age_s": np.array([0.01, 0.02, 0.03, 0.04, 0.05, 0.06], dtype=float),
+        "seq": np.array([1, 2, 3, 4, 5, 6], dtype=np.int64),
+        "fault_flags": np.array([0, 1, 0, 0, 0, 0], dtype=np.int64),
+    }
+    originals = {name: arr.copy() for name, arr in caller_arrays.items()}
+
+    state = _make_state(**caller_arrays)
+
+    for name, caller_arr in caller_arrays.items():
+        assert caller_arr.flags.writeable is True
+        caller_arr[:] = 99
+        np.testing.assert_array_equal(getattr(state, name), originals[name])
+
+
+def test_joint_state_equality_does_not_raise_on_arrays() -> None:
+    first = _make_state()
+    second = _make_state()
+    assert (first == first) is True
+    assert (first == second) is False
+
+
+def test_stop_behaviour_matches_known_answers_csv() -> None:
+    row = _load_stop_behaviour_row()
+    allowed_values = row["unit"].split("|")
+    assert {member.value for member in StopBehaviour} == set(allowed_values)
+    assert len(StopBehaviour) == len(allowed_values)
+
+    parsed = StopBehaviour(row["expected"])
+    assert parsed is StopBehaviour.HOLD
+
+
+def test_fault_class_has_exactly_a_b_and_backstop() -> None:
+    assert {member.name for member in FaultClass} == {"A", "B", "BACKSTOP"}
+    assert {member.value for member in FaultClass} == {"A", "B", "backstop"}
+
+
+def test_arm_backend_protocol_runtime_check() -> None:
+    class CompleteBackend:
+        def read_state(self) -> JointState:
+            return _make_state()
+
+        def enable(self, tau_ff_nm: np.ndarray) -> None:
+            del tau_ff_nm
+
+        def command_position(
+            self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
+        ) -> None:
+            del q_rad, dq_rad_s, tau_ff_nm
+
+        def stop(self, behaviour: StopBehaviour) -> None:
+            del behaviour
+
+    class MissingStopBackend:
+        def read_state(self) -> JointState:
+            return _make_state()
+
+        def enable(self, tau_ff_nm: np.ndarray) -> None:
+            del tau_ff_nm
+
+        def command_position(
+            self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
+        ) -> None:
+            del q_rad, dq_rad_s, tau_ff_nm
+
+    assert isinstance(CompleteBackend(), ArmBackend)
+    assert not isinstance(MissingStopBackend(), ArmBackend)
