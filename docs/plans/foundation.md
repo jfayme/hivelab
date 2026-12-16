@@ -1,7 +1,7 @@
 # Plan: foundation and first milestone (M1, guarded joint move)
 
 Status: written by Claude on 2026-12-10; revised 2026-12-14 with your limits and safety decisions; revised 2026-12-15 to apply Gate 1 (Gemini's review and your decisions, section 1). Changes that Gate 1 did not cover are marked "new 2026-12-15" for your review. The step-by-step plan for section 8 comes next, in its own file.
-Branches: increment 1 on `feat/setup`. Increments 2-13 on `sci-guarded-move`, because they set motion limits and stop behaviour.
+Branch: one branch, `sci-foundation`, for the whole plan (workflow v2, decided 2026-12-16; Inc 1 was built on `feat/setup`, renamed). It is a sci- branch because increments 2-13 set motion limits and stop behaviour.
 Gemini brief: skipped; this plan came straight out of the set-up session. Gemini reviewed it at Gate 1 on 2026-12-15.
 
 ## 1. Decisions and open questions
@@ -213,7 +213,7 @@ Each increment is one commit of about 80-150 lines and 30-90 minutes, built by t
 
 ### Phase 1: offline, simulated arm only (Windows or Ubuntu)
 
-**Inc 1. [Gemini] Environment, smoke test, ADRs** (`feat/setup`)
+**Inc 1. [Gemini] Environment, smoke test, ADRs** (built on `feat/setup`, now `sci-foundation`)
 Add `pinocchio=3.9` (conda-forge, win-64 and linux-64) and `meshcat` (pip) to `environment.yml`. The rename, Python 3.13 and motorbridge are already done (`e50a7bd`, 2026-12-11). Conda-forge's Pinocchio is built with its collision library (coal), which the later whole-arm check needs. Write ADRs 0001-0006 from sections 4-6 (section 5).
 Test: the smoke test imports `hivelab`, `pinocchio`, `motorbridge` and `meshcat`.
 
@@ -302,7 +302,7 @@ Tests (Claude): the default backend is the sim; `--hardware` without confirmatio
 - Stage 2: the gravity feed-forward sign check at 0, 50 and 100%, so that a flipped sign cannot double gravity. Change from Gate 1 (new 2026-12-15): the check is made at a pose off the hard stops and judged on the joints with the largest model torque, not on J2 at park. At the folded park pose the model gives J2 only 1.023 N·m (about 0.010 rad of sag at kp 100, the size of the settle tolerance), against J3 6.981 and J4 1.877 N·m (about 0.070 and 0.047 rad). Also, J2 and J3 read slightly below 0 at rest, so the folded arm may be sitting on its stops, which would hide the sag. Then the static hold at three poses, the 12 s soft-gain float test, and the `t_mos` heating rate logged during the holds.
 - Stage 3: 10 cycles of park → pose A → park; Ctrl-C during a move.
 
-**Gate 5. M1 accepted.** You inspect the provenance logs of the 10 cycles, the settle residuals (at most `settle,joint_error_max`) and the `t_mos` curve, then approve merging `sci-guarded-move` into `main`, which unlocks WP1.
+**Gate 5. M1 accepted.** You inspect the provenance logs of the 10 cycles, the settle residuals (at most `settle,joint_error_max`) and the `t_mos` curve, then approve merging `sci-foundation` into `main` (a PR with a merge commit, after the no-mistakes gate), which unlocks WP1.
 
 ## 9. README sentence: alternatives
 
