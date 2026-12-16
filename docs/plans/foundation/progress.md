@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 2 / 14 increments complete (14%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 3 — Backend contract (`PLANNED`; awaiting Gemini's sci- pre-check, then your approval, including D1-D3). Still open for Inc 2: Gemini's `sci-review` of the step 02 commits.
+- **Current focus:** Inc 3 — Backend contract (`PLANNED`; pre-check findings applied, awaiting Gemini's re-check, then your approval of the sub-plan and D4)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -61,7 +61,7 @@
 - **Sub-plan:** [02-robot-model.md](./02-robot-model.md)
 - **Pre-check (sci-):** FIX FIRST (Gemini, `5f2b935`); findings applied by Claude (`198c258`); re-check PASS (Gemini, `18d5f31`)
 - **Approved:** 2026-12-16
-- **TCP rows:** not stated in the approval (the message kept the placeholder `<now / Gate 3>`). `robot_geometry.csv` has no TCP rows, so the FK known-answer test is skipped until you add them.
+- **TCP rows:** deferred by you on 2026-12-16 to when the arm is in use: measured at Gate 3, the first session at the arm (torque off), as `foundation.md` plans. Until then the FK known-answer test is skipped, with its reason shown.
 - **What was done (build, Claude):** copied `ReBot_Arm_RS.urdf` and its CERN-OHL-W-2.0 `LICENSE` byte-identical into `src/hivelab/assets/rebot_b601_rs/` with `SOURCE.md`; added `[tool.setuptools.package-data]`; wrote `src/hivelab/robot/model.py` (`JOINT_NAMES`, `TCP_FRAME`, `GRAVITY_M_S2 = 9.81`, `URDF_PATH`, `fk_tcp`, `joint_origins_m`, `gravity_torque_nm`; fingers locked with `buildReducedModel`; the loader raises on a missing joint or frame name).
 - **What was done (tests, Gemini):** wrote `tests/test_robot_model.py` covering `robot_gravity.csv` known-answer torques (`GRAVITY_M_S2 = 9.81` cited), J1 vertical-axis zero torque (Hypothesis) and J5 zero-pose bound (`<= 1e-4 N·m`), `q1` gravity independence, FK `SO(3)` / homogeneous row `[0, 0, 0, 1]`, `q1` tool-height and radial-distance invariance about joint 1's axis, rigid tool offset from joint 6, 0-indexed `joint_origins_m` order/chain-invariance and rigid link lengths across all 6 joints, binary URDF SHA-256 vs `SOURCE.md`, invalid shape/non-finite `ValueError` checks, fresh-copy isolation, and `robot_geometry.csv` FK known answers (skipped until TCP rows exist).
 - **Commit / Branch:** `2a57317` (build), `00f5975` (tests) on `sci-foundation`
@@ -70,10 +70,11 @@
 - **Deviations / Notes for later steps:**
   - `.gitattributes` gained two `-text` lines for the copied URDF and `LICENSE` (noted by builder); tests hash `URDF_PATH.read_bytes()`.
   - `joint1` is offset from `base_link` origin by `(-0.00034283, -0.00098683, 0.075) m` in `ReBot_Arm_RS.urdf`, so rotating `q1` preserves horizontal distance from `joint1`'s vertical axis (`origins[0, :2]`) to `1e-12 m` (distance from `(0, 0)` varies by ~1–2 mm).
-- **Remaining in this step:** Gemini (Neon at High) runs `sci-review` (diff mode) on step 02 commits (`2a57317`, `00f5975`), then human reviews diff (Phase 8).
+- **Step sci-review (Gemini, diff mode, 2026-12-16):** SAFE TO MERGE (0 BLOCKER, 0 MAJOR, 3 MINOR) on `2a57317` and `00f5975`. MINOR: (1) `model.py` re-checks neither `existFrame(TCP_FRAME)` nor `nq == nv == 6` on the reduced model; (2) `_checked_q` coerces bool and numeric-string input to floats; (3) a rare flake risk in `test_joint_origins_order_and_chain_invariance`: joint 6's origin can pass within about 1e-6 m of joint 1's axis, so its displacement for a 0.2 rad step can fall below the 1e-6 m threshold. Proposed as a follow-up (Claude: 1-2; Gemini: 3 and a test for 2), awaiting your go-ahead.
+- **Remaining in this step:** your review of the diff (phase 8).
 
 ### Inc 3 — Backend contract (`PLANNED` · 2026-12-16)
 - **Sub-plan:** [03-backend-contract.md](./03-backend-contract.md)
-- **Pre-check (sci-):** awaiting Gemini (sci-review, sub-plan mode)
+- **Pre-check (sci-):** FIX FIRST (Gemini, `97711d9`: 1 MAJOR, 3 MINOR); findings applied by Claude, with new decision D4 (`enable(tau_ff_nm)`); re-check by Gemini pending
 - **Approved:** awaiting approval
-- **Decisions needed from you:** D1 (no `dq_rad_s` in `JointState`, add `read_time_s`), D2 (third fault class `BACKSTOP`), D3 (no `disable()`); each changes the Inc 3 card of `foundation.md` (sub-plan section 3).
+- **Decisions:** D1-D3 approved by you on 2026-12-16 (as recommended). D4 (`enable()` takes the gravity feed-forward) awaits your approval with the sub-plan.

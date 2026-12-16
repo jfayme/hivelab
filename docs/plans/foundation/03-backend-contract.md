@@ -26,7 +26,7 @@ Fix, before any backend exists, the one interface every arm backend (`SimArm` in
 
 Files:
 - `src/hivelab/arm/__init__.py` (empty) and `src/hivelab/arm/backend.py` (about 120 lines).
-- `docs/plans/foundation.md`: only if you approve decisions D1-D3 below, the Inc 3, Inc 5 and Inc 10 wording is brought in line (a few lines; same commit).
+- `docs/plans/foundation.md`: the Inc 3, 5, 10 and 11 wording brought in line with D1-D4 below (a few lines; same commit).
 
 Public interface of `hivelab.arm.backend` (SI units; every per-joint array is joints 1-6 in the URDF convention, signs and offsets already applied by the backend):
 ```python
@@ -55,41 +55,46 @@ class FaultClass(Enum):
 @runtime_checkable
 class ArmBackend(Protocol):
     def read_state(self) -> JointState: ...
-    def enable(self) -> None: ...
+    def enable(self, tau_ff_nm: np.ndarray) -> None: ...
     def command_position(self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray) -> None: ...
     def stop(self, behaviour: StopBehaviour) -> None: ...
 ```
 
 Each method's docstring states the contract both backends must keep:
-- `read_state()`: the latest reading; never blocks waiting for a new frame and never raises on a bad value (the gate judges it). Raises only if the backend cannot read at all.
-- `enable()`: switches the motors on without a jump, holding the measured pose; raises on refusal and never leaves the arm partly enabled.
-- `command_position(q_rad, dq_rad_s, tau_ff_nm)`: one 50 Hz command, each (6,), in rad, rad/s and N·m. Raises `ValueError` on a wrong shape or a non-finite value; never clamps.
-- `stop(behaviour)`: `HOLD` keeps the motors enabled at the last commanded position with a zero velocity target and the last gravity feed-forward (after `enable()` with no command yet, the enable pose); `DAMP` sets the position gain to 0 and keeps the damping, so the arm sinks slowly; `TORQUE_OFF` switches the motors off (joints 2-3 drop unless folded; accepted 2026-12-14).
+- `read_state()`: the latest reading; never blocks waiting for a new frame, and never raises on a bad or stale value: stale feedback is returned with its `age_s` for the gate to judge (and for `hivelab mirror` to show). A motor that has never sent a status frame reports `age_s = inf`, `q_rad`, `torque_nm` and `temp_c` = NaN, `seq = -1` and `fault_flags = 0`; never an age of 0. Raises only if the backend cannot read at all (bus closed or unreadable).
+- `enable(tau_ff_nm)`: switches the motors on without a jump, holding the measured pose with the given feed-forward (gravity at the measured pose, computed by the caller and checked against `gravity_ff_max` by the gate; D4). Raises on refusal and never leaves the arm partly enabled. Raises `RuntimeError` if already enabled.
+- `command_position(q_rad, dq_rad_s, tau_ff_nm)`: one 50 Hz command, each (6,), in rad, rad/s and N·m. Raises `RuntimeError` if the motors are not enabled (never enables them, never ignores the call); raises `ValueError` on a wrong shape, a non-finite value or a value outside the motor's protocol range; never clamps.
+- `stop(behaviour)`: `HOLD` keeps the motors enabled at the last commanded position with a zero velocity target and the last commanded feed-forward (after `enable()` with no command yet: the enable pose and the enable feed-forward); `DAMP` sets the position gain to 0 and keeps the damping, so the arm sinks slowly; `TORQUE_OFF` switches the motors off (joints 2-3 drop unless folded; accepted 2026-12-14). `HOLD` and `DAMP` never enable a disabled arm: on disabled motors they raise `RuntimeError`, so the caller knows the arm is not holding. `TORQUE_OFF` is allowed in every state and idempotent; it raises only if the command cannot be sent, so the caller knows to use the E-stop.
 
-Decisions **for your approval** (D1-D3 change the Inc 3 card of `foundation.md`):
+Decisions that change the Inc 3 card of `foundation.md` (D1-D3 approved by you on 2026-12-16, as recommended; **D4 for your approval**):
 - **D1. No `dq_rad_s` in `JointState`; add `read_time_s`.** The card puts a backend-computed speed in the reading. But the gate (Inc 5) must compute measured speed itself: from the last *good* reading, over the true time between the two frames, skipping a bad one (section 6). The backend cannot know which readings the gate rejects, so its speed would spike on exactly the bad reading the gate skips (0.0425 rad in 20 ms reads as 2.1 rad/s), and the same calculation would live in `SimArm`, `MotorBridgeArm` and the gate. One place, the gate, is simpler and cannot disagree with itself. For that the gate needs each frame's time: `read_time_s - age_s[i]`, hence the new field. The motor's own speed field stays unused (section 3). Rejected: keeping `dq_rad_s` as a display value, because it would differ from the speed the gate acts on.
 - **D2. A third fault class, `BACKSTOP`.** Section 6 gives three responses: Class A (park), Class B (hold), and the backstop (125 °C, failed park: torque off, LATCHED). The gate must name each violation's class (Inc 5), and a 125 °C reading is neither A nor B. With the class carrying the response, the session (Inc 8b) maps class to action without parsing reason strings. The physical E-stop is not a class: it cuts power outside the software, which then sees stale feedback. Rejected: two classes plus a special case for 125 °C in the session.
 - **D3. No `disable()`; `stop(StopBehaviour.TORQUE_OFF)` is the one way to switch off.** Both would send the same motor command; two names for one action invite them to drift apart. Rejected: keeping both, as the card lists.
+- **D4. `enable()` takes the feed-forward to hold with** (raised by the pre-check). Without it the motors switch on with no gravity feed-forward, and the arm sags until the first command: at the folded park pose J3 needs about 7 N·m (`robot_gravity.csv`, 6.981 N·m), which with kp = 100 N·m/rad is a 0.07 rad sag, seven times the 0.01 rad settle tolerance. That is the jump `enable()` must avoid. The backend has no model (it must not import Pinocchio), so the caller computes g(q) at the measured pose with `hivelab.robot.model`, the gate checks it against `gravity_ff_max`, and `enable` sends it with the first target. Rejected: enabling with zero feed-forward and correcting on the first command (the sag happens in between); giving the backend its own model (two gravity calculations, one unchecked by the gate).
 
 Other decisions:
 - **Read-only arrays, copied in.** A frozen dataclass stops reassigning a field but not `state.q_rad[0] = 5`. `__post_init__` therefore stores a copy of each array (`np.array(..., copy=True)`) and marks it read-only, so neither the caller's array nor the reading can change the other. Rejected: tuples, which lose NumPy arithmetic in the gate.
-- **Structure checked, values not.** `JointState` raises `ValueError` on a wrong shape and `TypeError` on a non-integer `seq` or `fault_flags` (a float sequence number would be truncated silently). It accepts NaN, inf and any magnitude: a bad reading must reach the gate to be counted, not crash the read (card, Inc 3).
+- **Structure checked, values not.** `JointState` raises `ValueError` on a wrong shape. It raises `TypeError` on a non-integer `seq` or `fault_flags` (a float sequence number would be truncated silently) and on a bool, string or other non-numeric array in a float field (NumPy would quietly turn `True` into 1.0 rad). Bool is rejected in the integer fields too (NumPy does not count it as an integer type). In the array fields it accepts NaN, inf and any magnitude: a bad reading must reach the gate to be counted, not crash the read (card, Inc 3).
+- **`read_time_s` is checked.** It comes from the host clock, not a motor, so a bad value is a backend bug that would make every frame time NaN: it must be a finite real number (`TypeError` for bool or non-numbers, `ValueError` for NaN or inf) and is stored as `float`.
 - **`eq=False`:** NumPy arrays have no single truth value, so dataclass equality would raise; readings are compared field by field where needed.
 - **`runtime_checkable` Protocol,** so Inc 7 and Inc 10 can assert `isinstance(SimArm(...), ArmBackend)`. It checks that the methods exist, not their behaviour; behaviour is each backend's tests.
 - **No new exception classes here.** `SafetyViolation` arrives with the gate (Inc 5), the refusal paths with the backends.
 
 ## 4. Steps (10-25 min Each)
 1. **Write `backend.py`** (Claude): `N_JOINTS`, `JointState` with `__post_init__`, `StopBehaviour`, `FaultClass`, `ArmBackend`, NumPy-style docstrings with units and the contract text above.
-2. **Align `foundation.md`** (Claude), only if D1-D3 are approved: Inc 3 field list and methods; Inc 5 `check_state` uses `read_time_s - age_s` for frame times; Inc 10 drops "speed from successive angles".
+2. **Align `foundation.md`** (Claude): Inc 3 field list, classes and methods (D1-D4); Inc 5 `check_state` uses `read_time_s - age_s` for frame times; Inc 10 drops "speed from successive angles", and its test "a stale snapshot raises" becomes "a stale snapshot is returned with its age, and an unseen motor reads `age_s = inf`"; Inc 11 `enable()` sends the caller's gravity feed-forward with the measured pose.
 3. **Tests** (Gemini), in `tests/test_backend_contract.py`; expected values only from `tests/known_answers/`:
    - A valid `JointState` builds from lists or arrays; float fields come back as float64, `seq` and `fault_flags` as integer arrays, each shape (6,).
    - Each array field refuses shapes (5,), (7,) and (6, 1) with `ValueError`; a float `seq` or `fault_flags` raises `TypeError`.
-   - NaN, inf and very large values are accepted in every float field (the gate judges them).
+   - NaN, inf and very large values are accepted in every float array field (the gate judges them).
+   - A bool array in any array field, and a string array in a float field, raise `TypeError`.
+   - `read_time_s`: a NaN or inf raises `ValueError`; `True` or a string raises `TypeError`; an int is accepted and stored as `float`.
    - Cannot be modified: reassigning a field raises `dataclasses.FrozenInstanceError`; writing an element of any array field raises `ValueError`.
    - Copied in: changing the caller's array after construction leaves the reading unchanged, and the caller's array stays writable.
    - `StopBehaviour` values equal the allowed set in the unit column of `fault,stop_behaviour` in `robot_limits.csv`, and the row's value parses (`StopBehaviour("hold")`).
    - `FaultClass` has exactly A, B and BACKSTOP.
    - A small test class with all four methods is an `ArmBackend`; one missing `stop` is not.
+   - The method rules above (calls on disabled motors, unseen motors, idempotent `TORQUE_OFF`) need a backend; `SimArm`'s tests (Inc 7) and `MotorBridgeArm`'s (Inc 10-11) check them against this text.
 
 **How we prove it works:** `pytest tests/test_backend_contract.py -q` (all pass), then `pytest -q -m "not slow and not hardware"`, `ruff check .`, `ruff format --check .`, and pre-commit on the staged files.
 
@@ -107,12 +112,19 @@ Yes. The contract fixes the stop behaviours and fault classes that decide whethe
 
 **Verdict: FIX FIRST** *(0 BLOCKER, 1 MAJOR, 3 MINOR — D1, D2 and D3 are scientifically sound; fix the contract gaps above before asking the human to approve.)*
 
+**Claude's response** (2026-12-16):
+- MAJOR, four edge cases: applied in the `ArmBackend` contract (§3). (1) `command_position` on disabled motors raises `RuntimeError`. (2) `HOLD` and `DAMP` on disabled motors raise `RuntimeError` (chosen over a no-op, which would let the caller believe the arm is holding); `TORQUE_OFF` works in every state, is idempotent, and raises only if it cannot be sent. (3) Exposed a real gap: `enable()` had no feed-forward, a 0.07 rad sag at park on J3. New decision D4: `enable(tau_ff_nm)`, with the gravity computed by the caller and checked by the gate; `HOLD` before any command keeps the enable pose and enable feed-forward. (4) An unseen motor reports `age_s = inf`, NaN values, `seq = -1`, `fault_flags = 0`.
+- MINOR, `read_time_s`: applied (finite real number, `TypeError`/`ValueError`, stored as float) with test bullets.
+- MINOR, Inc 10 "a stale snapshot raises": applied in §4 step 2's alignment list (stale returned with its age; unseen motor `age_s = inf`).
+- MINOR, bool arrays: applied (bool and non-numeric rejected with `TypeError` in every array field) with a test bullet.
+
 ## 6. Risks
 - **A mutable reading.** If an array inside `JointState` stayed writable, a caller could change a reading after the gate checked it. Covered by the read-only and copy tests.
 - **Silent truncation.** A float sequence number cast to int would hide a backwards or repeated sequence. Covered by the `TypeError` rule.
 - **Convention drift between backends.** The URDF convention, units and stop meanings live only in these docstrings; `SimArm` and `MotorBridgeArm` must follow them. Inc 7 and Inc 10-11 tests check behaviour against this text.
 - **D1 moves work to Inc 5.** The gate then owns measured speed entirely; Inc 5's tests (doubled interval after a skipped reading) already cover it.
-- **Stop conditions:** you reject D1, D2 or D3 (the step is rewritten to the card first); the `fault,stop_behaviour` row's allowed values differ from `hold|damp|torque_off`.
+- **Disabled-state rules untested until Inc 7.** Inc 3 has no backend, so a rule broken by `SimArm` or `MotorBridgeArm` shows only in their own tests; those must test every rule in `ArmBackend`'s docstrings.
+- **Stop conditions:** you reject D4 (the step is rewritten without it first); the `fault,stop_behaviour` row's allowed values differ from `hold|damp|torque_off`.
 
 ## 7. Questions for Claude
 (Left empty; the implementer fills it.)
