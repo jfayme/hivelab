@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 3 / 14 increments complete (21%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 4 — Limits loader (`PLANNED`; D1-D4 accepted, pre-check `PASS` in `f0cef32`, awaiting your approval). Step 02 & 03 minor-findings follow-up `DONE` (`bae2e95`, `eddbebc`)
+- **Current focus:** Inc 4 — Limits loader (`IN PROGRESS`; built in `7e91db1`, awaiting Gemini's tests)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -26,7 +26,7 @@
 | 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
 | 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | DONE | [03-backend-contract.md](./03-backend-contract.md) | `46295d0`, `38280a0`, `c7a6431` | `pytest tests/test_backend_contract.py`: 87 passed; fast suite: 117 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
-| 4 | Limits loader | 1 · offline | Claude / Gemini | PLANNED | [04-limits-loader.md](./04-limits-loader.md) | — | — |
+| 4 | Limits loader | 1 · offline | Claude / Gemini | IN PROGRESS | [04-limits-loader.md](./04-limits-loader.md) | `7e91db1` | built, awaiting tests; fast suite 137 passed, 1 skipped; `ruff` + pre-commit clean |
 | 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PENDING | — | — | — |
@@ -102,8 +102,16 @@
   4. Step 03 finding 2 (`tests/test_backend_contract.py`): updated `test_stop_behaviour_matches_known_answers_csv` to assert `isinstance(parsed, StopBehaviour)` and `parsed.value == row["expected"]` (instead of hardcoding `StopBehaviour.HOLD`), and added `np.arange(N_JOINTS, dtype=np.uint64)` to `test_joint_state_rejects_float_and_overflowing_int_fields`.
 - **Verification (tests):** `pytest -q -m "not slow and not hardware"`: `137 passed, 1 skipped, 2 warnings in 3.11s` (skipped test is Inc 2 `test_fk_tcp_known_answers`, pending Gate 3 TCP rows); `ruff check .`: `All checks passed!`; `ruff format --check .`: `41 files already formatted`; `pre-commit run --files tests/test_robot_model.py tests/test_backend_contract.py`: all hooks passed. Not pushed (awaiting human decision on first push of `sci-foundation`).
 
-### Inc 4 — Limits loader (`PLANNED` · 2026-12-16)
+### Inc 4 — Limits loader (`IN PROGRESS` · 2026-12-16)
 - **Sub-plan:** [04-limits-loader.md](./04-limits-loader.md)
 - **Pre-check (sci-):** PASS (Gemini, `f0cef32`: 0 BLOCKER, 0 MAJOR, 3 MINOR)
-- **Approved:** 2026-12-16 (D1-D4 unchanged by the pre-check)
-- **Decisions:** D1 named fields; D2 unit column checked; D3 tolerance 0 and provenance filled; D4 contradictory values refused at load: accepted by you on 2026-12-16, before the pre-check. If the pre-check changes any of them, they come back to you. Question 10's row, if any, arrives with Inc 5.
+- **Approved:** 2026-12-16 (D1-D4 unchanged by the pre-check; this line reached git inside Gemini's `e8cc923`, see the notes below)
+- **Decisions:** D1 named fields; D2 unit column checked; D3 tolerance 0 and provenance filled; D4 contradictory values refused at load: accepted by you on 2026-12-16, before the pre-check. The pre-check left them unchanged. Question 10's row, if any, arrives with Inc 5.
+- **What was done (build, Claude):** `src/hivelab/safety/__init__.py` (empty) and `src/hivelab/safety/limits.py`: `LIMITS_PATH`; the row table (69 keys: 8 per-joint quantities × 6 joints, 20 scalars and `fault,stop_behaviour`); the frozen `RobotLimits` (29 named fields plus `sha256` and `path`; per-joint arrays copied in and read-only; the D4 checks in `__post_init__`, so a direct construction is checked too); `load_limits` (one read, hashed and parsed from the same bytes; header; per-row checks of D2 and D3; key set; every problem in one `ValueError`). Pre-check build notes 1 and 2 applied: dates must match `YYYY-MM-DD` exactly and be real dates (`fromisoformat` alone accepts `20261214`); `source`, `verified_by` and `date` are blank when only spaces; rows are read with `csv.reader` and a width check, so an unquoted comma fails; the stop-behaviour unit must list each enum word exactly once. `foundation.md` Inc 4 card aligned with D1-D4.
+- **Commit / Branch:** `7e91db1` (build) on `sci-foundation`
+- **Verification (build):** `pytest -q -m "not slow and not hardware"`: `137 passed, 1 skipped, 2 warnings` (the step's own tests are Gemini's, still to write); `ruff check .`: `All checks passed!`; `ruff format --check .`: `43 files already formatted`; pre-commit on the staged files: all passed. Builder sanity run (not a test): the real file loads, its SHA-256 equals `hashlib.sha256` of the file (`364f4376…`), and all 69 rows equal their fields when read independently with `csv.DictReader`. Broken copies are refused, each naming its line and row: missing, duplicate, unknown and ragged rows; a blank value, `nan`, a wrong unit (`deg`), a tolerance of 0.01, a compact date `20261215`, `brake`, `hold|hold|damp|torque_off`, a changed header. Also refused: kd = 0 on joint 5, park pose 3.5 rad on joint 2, `temperature_warn` 95 °C, and `dataclasses.replace` with `workspace_x_min_m` 0.6. Two problems in one file are both reported, and a missing file raises `FileNotFoundError`.
+- **Deviations / Notes for later steps:**
+  - `limits.py` is 350 lines, not the planned 160: the row tables, the 31-field list, the docstrings and one line per error message. The logic is the planned logic.
+  - Pre-check build note 3 (three more orderings: keep-out radius below reach, `park,z_clear` inside the z range, settle tolerance below tracking tolerance) is not applied: it adds constraints beyond the D4 you approved. Yours to decide; adding them later is a few lines and a test each.
+  - For the tester: the pre-check also asks for tests of a direct `RobotLimits(...)` construction (shape (6,), read-only copy, the D4 checks); `__post_init__` supports them.
+  - Two writers at once: Gemini ran the step 02/03 follow-up while this step was being built, in the same working tree. Its commit `e8cc923` picked up the uncommitted `Approved:` line above; nothing conflicted. Next time a model starts only after the other has committed.
