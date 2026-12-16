@@ -2,12 +2,12 @@
 
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
-- **Overall progress:** 4 / 14 increments complete (29%); Gate 1 passed 2026-12-15
-- **Current focus:** Follow-up — sci-review minor findings, step 04 (`IN PROGRESS`; Claude's part done in `5f21a76`, Gemini's tests next). Then Inc 5a — Safety gate, targets and waypoints (`PLANNED`; pre-check PASS in `7f02445`, awaiting your approval of D1-D5). Inc 4 `DONE`, its sci-review SAFE TO MERGE.
+- **Overall progress:** 4 / 15 increments complete (27%; Inc 5 split into 5a and 5b on 2026-12-16); Gate 1 passed 2026-12-15
+- **Current focus:** Inc 5a — Safety gate, targets and waypoints (`IN PROGRESS`, build by Claude; approved 2026-12-16 with D2 changed to `REFUSED`). Follow-up — sci-review minor findings, step 04 (`IN PROGRESS`; Claude's part done in `5f21a76`, Gemini's tests after the 5a build lands). Inc 4 `DONE`, its sci-review SAFE TO MERGE.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
-- **Open before Inc 5b:** question 10 (measured-speed threshold), needed by `check_state` only; 5a does not need it. (`feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`.)
+- **Open before Inc 5b:** the value of the new `feedback,speed_max` row (question 10, measured-speed threshold: you chose option (b), a separate row, on 2026-12-16, and will add its value to `robot_limits.csv` before 5b). Needed by `check_state` only; 5a does not need it. (`feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`.)
 
 ## Gate Status
 
@@ -27,7 +27,8 @@
 | 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | DONE | [03-backend-contract.md](./03-backend-contract.md) | `46295d0`, `38280a0`, `c7a6431` | `pytest tests/test_backend_contract.py`: 87 passed; fast suite: 117 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | DONE | [04-limits-loader.md](./04-limits-loader.md) | `7e91db1`, `d6b93e9`, `0094603` | `pytest tests/test_limits.py`: 41 passed; fast suite: 178 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
-| 5 | Safety gate (split into 5a targets and waypoints, 5b feedback checks: proposed, D1 of the 5a sub-plan) | 1 · offline | Claude / Gemini | PLANNED (5a) | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | — | — |
+| 5a | Safety gate: targets and waypoints | 1 · offline | Claude / Gemini | IN PROGRESS | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | `bc70f78` (`REFUSED`) | — |
+| 5b | Safety gate: feedback checks (`check_state`) | 1 · offline | Claude / Gemini | PENDING (needs the `feedback,speed_max` value) | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PENDING | — | — | — |
 | 8a | `move_joints` command | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -130,8 +131,9 @@
   4. Confirm that `5f21a76` resolves finding 1 and that `load_limits` behaviour is unchanged.
   Then run the fast suite, `ruff check .`, `ruff format --check .` and pre-commit on the changed files; record the results here and set this section to `DONE`. Commit with `git commit -m "..." -- <paths>`. Do not push. Start only when no other model is working in this tree.
 
-### Inc 5a — Safety gate, targets and waypoints (`PLANNED` · 2026-12-16)
+### Inc 5a — Safety gate, targets and waypoints (`IN PROGRESS` · 2026-12-16)
 - **Sub-plan:** [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md)
 - **Pre-check (sci-):** PASS (Gemini, `7f02445`: 0 BLOCKER, 0 MAJOR, 3 MINOR build notes: (1) check finiteness before calling the `hivelab.robot.model` helpers so NaN or inf gives `SafetyViolation`, and state that `tool_speed_m_s` raises `ValueError` on non-finite input like the model functions; (2) refuse a bool or non-real `dt_s` with `TypeError`; (3) `check_waypoint` merges the target reasons with its own through a shared private helper instead of calling `check_target` and stopping at its first error, and `SafetyViolation` refuses an empty `reasons`). Claude agrees with all three; they tighten checks already in the sub-plan and will be applied in the build.
-- **Approved:** awaiting your approval (after the step-04 follow-up, so one writer works at a time)
-- **Decisions for you:** D1 split Inc 5 into 5a (`check_target`, `check_waypoint`, `tool_speed_m_s`) and 5b (`check_state`, after question 10), 14 to 15 increments; D2 every 5a refusal is `STOP_AND_ALERT`; D3 the definitions of the 2026-12-14 limits analysis (radius from `base_link`'s z axis, inclusive bounds, floor on joints 3-6); D4 tool speed as chord speed, shared with Inc 6; D5 malformed input raises `ValueError`/`TypeError`, NaN or inf raises `SafetyViolation`.
+- **Approved:** by you on 2026-12-16: D1, D3, D4 and D5 as written; D2 rejected and replaced by your decision, a fourth fault class `REFUSED` (value `refused`) for every 5a refusal. Question 10: option (b).
+- **`REFUSED` (Claude, `bc70f78`):** `FaultClass.REFUSED` in `backend.py`; the contract test now lists four classes (`tests/test_backend_contract.py`, updated by Claude for your decision; Gemini confirms it in the 5a tests); ADR-0006 amended (Layer 2 item 2); `foundation.md` section 6, Inc 3, 8a and 8b. Proposed in the Inc 8a card, to confirm in its sub-plan: a waypoint failing the per-cycle re-check while streaming had already passed before moving, so `move_joints` raises `STOP_AND_ALERT` rather than `REFUSED`. The sub-plan was updated for D2 and the three pre-check notes in the commit that records this approval. Verification of `bc70f78`: fast suite `178 passed, 1 skipped`; `ruff check .` and `ruff format --check .` clean; pre-commit passed.
+- **Decisions:** D1 split Inc 5 into 5a (`check_target`, `check_waypoint`, `tool_speed_m_s`) and 5b (`check_state`, after question 10), 14 to 15 increments; D2 every 5a refusal is `REFUSED`; D3 the definitions of the 2026-12-14 limits analysis (radius from `base_link`'s z axis, inclusive bounds, floor on joints 3-6); D4 tool speed as chord speed, shared with Inc 6; D5 malformed input raises `ValueError`/`TypeError`, NaN or inf raises `SafetyViolation`.

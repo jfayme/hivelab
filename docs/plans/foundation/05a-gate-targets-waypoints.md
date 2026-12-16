@@ -20,13 +20,13 @@ Build the first half of the safety gate. It refuses any target pose or commanded
 ## 2. Known Answers Needed
 - Builds on:
   - Inc 2: `fk_tcp`, `joint_origins_m` and `gravity_torque_nm` in `hivelab.robot.model` (`2a57317`, input checks `bae2e95`).
-  - Inc 3: `FaultClass.STOP_AND_ALERT` (`c7a6431`).
+  - Inc 3: `FaultClass` (`c7a6431`), with `REFUSED` added for this step in `bc70f78` (D2).
   - Inc 4: `RobotLimits` and `load_limits` (`7e91db1`, `d6b93e9`).
 - Every limit comes from `robot_limits.csv` through `load_limits`; no limit is typed into a test. A test that needs a boundary builds it from the loaded limits, or moves one limit with `dataclasses.replace` (allowed in tests; Inc 4 risks).
 - Checked by the planner on 2026-12-16 (test inputs, not reference values):
   - At the zero pose, the tool point is at (0.3017, 0, 0.2177) m, radius 0.3017 m; the origins of joints 3-6 are 0.145-0.266 m up; gravity is within every cap. So the zero pose passes every check.
   - Poses exist that pass every check on the tool point while joint 4's origin is below 0.08 m: 216 of 200,000 uniform samples inside the joint ranges (NumPy `default_rng(0)`).
-- Question 10 is not needed here; it belongs to `check_state` (step 5b).
+- Question 10 is not needed here; it belongs to `check_state` (step 5b). You chose option (b) on 2026-12-16: a separate `feedback,speed_max` row, whose value you add to `robot_limits.csv` before 5b.
 
 ## 3. Design Decisions and Scope
 
@@ -38,7 +38,8 @@ Public interface of `hivelab.safety.gate` (SI units; per-joint arrays (6,), join
 ```python
 class SafetyViolation(Exception):
     reasons: tuple[str, ...]  # one line per broken check, naming the limit field and both values
-    fault_class: FaultClass
+    fault_class: FaultClass  # REFUSED for every refusal in 5a (D2)
+    # An empty `reasons` raises ValueError: a violation must say why (pre-check note 3).
 
 
 def check_target(q_rad: np.ndarray, limits: RobotLimits) -> None: ...
@@ -65,18 +66,18 @@ def tool_speed_m_s(q_prev_rad: np.ndarray, q_next_rad: np.ndarray, dt_s: float) 
 - the gravity feed-forward at q: `|g(q)| <= gravity_ff_max_nm` on each joint.
 
 `check_waypoint` raises one `SafetyViolation` listing every failure of:
-- `check_target(q_next)`;
+- every check of `check_target` on `q_next`, merged into the same error through a shared private helper, so a target failure never hides a speed failure (pre-check note 3);
 - the commanded speed, `|dq_next| <= velocity_max` on each joint;
 - the step speed, `|q_next - q_prev| / dt <= velocity_max` on each joint, which catches a position jump whose `dq` says 0;
 - the acceleration, `|dq_next - dq_prev| / dt <= acceleration_max` on each joint;
 - the tool speed, `tool_speed_m_s(q_prev, q_next, dt) <= tcp_speed_max`.
 
-Decisions (**for your approval**):
+Decisions (approved by you on 2026-12-16; you changed D2 from `STOP_AND_ALERT` to a new class, `REFUSED`):
 - **D1. Split Inc 5 into 5a (this step) and 5b (`check_state`).** Inc 5 as written is about 400 lines of safety logic plus its tests, far beyond one session: Inc 4's loader alone came to 375 lines. The two halves share only `SafetyViolation`. `check_state` needs question 10 and 5a does not, so 5a can be built now. 5b keeps the card's `check_state` list and tests. The roadmap goes from 14 to 15 increments. Rejected: one oversized step, which would put 400+ lines in front of one review.
-- **D2. Every refusal in 5a has the fault class `STOP_AND_ALERT`.** A refused target or waypoint means: do not move, stay as you are, tell the human, never move automatically. That is exactly the response of `STOP_AND_ALERT`. Section 6 defines the classes for faults during motion and does not list a limit refusal, so the choice is yours. Rejected: a fourth class (for example `REFUSED`), which the session would handle in exactly the same way.
+- **D2. Every refusal in 5a has the fault class `REFUSED`** (your decision, 2026-12-16; added to `FaultClass` in `bc70f78`, ADR-0006 amended). When the gate refuses, none of the command has been sent: nothing moves, the session keeps its state (IDLE or HOLDING), reports every reason and accepts the next command. `STOP_AND_ALERT` stays for faults during motion, where a human must look before anything moves again. Rejected: `STOP_AND_ALERT` for refusals (the first proposal), which would make every refused target wait for a human although nothing moved. Inc 8a also re-checks each waypoint while streaming; a failure there comes after a pass, so `move_joints` escalates it to `STOP_AND_ALERT` (proposed in the Inc 8a card, to confirm in its sub-plan). The gate itself always says `REFUSED`: it cannot know whether the arm is moving.
 - **D3. The definitions of the limits analysis (2026-12-14).** Radius means distance from `base_link`'s z axis (`hypot` of the tool's x and y); every bound is inclusive; the joint floor applies to the origins of joints 3-6 (`passes()` in `arm_model.py`). So the decided values keep the meaning they were chosen with: the gravity envelope (14.2 N·m on J2) and the park-path result (855 of 1,000) were computed this way. Joint 1's axis is about 1 mm from `base_link`'s z axis (Inc 2), and the limits were set with the base axis. Rejected: measuring from joint 1's axis, a different definition from the one the values were decided with.
 - **D4. Tool speed is the chord speed:** the distance between consecutive tool points divided by dt. Inc 6 times its moves with this same function, so a planned trajectory passes by construction. Inside a 20 ms interval the true speed exceeds the chord speed by a relative κ²s²/24, for a path of curvature κ and a step s. At 0.25 m/s (s = 5 mm) on a path curving no tighter than a 5 cm radius, that is under 0.05%. Rejected: the Jacobian speed at each waypoint, which needs a new model function that Inc 6 would also have to use.
-- **D5. Malformed input is a bug; a bad value is a refusal.** A wrong shape, a bool or non-numeric array, or a `dt_s` that is not a finite positive number raises `ValueError` or `TypeError`: a bug in the caller, not a question of limits. NaN or inf in `q` or `dq` raises `SafetyViolation` (`STOP_AND_ALERT`), so a numeric blow-up upstream stops motion like any other refusal (the card's "NaN raises").
+- **D5. Malformed input is a bug; a bad value is a refusal.** A wrong shape, a bool or non-numeric array, or a `dt_s` that is not a finite positive number raises `ValueError` or `TypeError`: a bug in the caller, not a question of limits. NaN or inf in `q` or `dq` raises `SafetyViolation` (`REFUSED`), so a numeric blow-up upstream is refused like any other bad value (the card's "NaN raises"). Applying the pre-check notes: finiteness is checked before any model function is called, so NaN never reaches Pinocchio (note 1); a `dt_s` that is a bool or not a real number raises `TypeError`, one that is not finite and positive raises `ValueError` (note 2); `tool_speed_m_s`, which takes no limits, raises `ValueError` on non-finite input, like the model functions (note 1).
 
 Other decisions:
 - **Pure functions, limits passed in.** No module state and no cached limits (Inc 4): every call names the `RobotLimits` it checks against, so a test or the session can never be checked against a stale file.
@@ -89,13 +90,14 @@ Other decisions:
 2. **Align `foundation.md`** (Claude): the Inc 5 card becomes 5a (this step, with D2-D4) and 5b (`check_state` and its tests, needing question 10); the Inc 6 card says the tool-speed duration uses `tool_speed_m_s`.
 3. **Tests** (Gemini), in `tests/test_gate.py`. Limits come only from `load_limits()`; moved limits come from `dataclasses.replace`.
    - The zero pose passes `check_target` with the real limits.
-   - Joint ranges: q exactly at `position_min_rad` or `position_max_rad` on one joint has no joint-range reason; 1e-9 rad beyond does, with `STOP_AND_ALERT` and a reason naming the field. Match the joint-range reason only, because the tool checks may also fire at such poses.
+   - Joint ranges: q exactly at `position_min_rad` or `position_max_rad` on one joint has no joint-range reason; 1e-9 rad beyond does, with `REFUSED` and a reason naming the field. Match the joint-range reason only, because the tool checks may also fire at such poses.
    - Tool box, radius and gravity caps: with one limit moved (via `replace`) to the zero pose's own value, computed in the test with the model, the zero pose passes; moved 1e-9 further, it is refused with a reason naming that field.
    - A pose found by the seeded search of section 2 (tool passes every tool check, joint 4's origin below the floor) is refused with a reason naming `workspace_joint_z_min_m`.
    - `check_waypoint`: a hold (same q, zero dq) passes. Commanded speed, step speed, acceleration and tool speed each pass just inside their limit and are refused just outside, built from `dt_s = 0.02` and the loaded caps (`tcp_speed_max_m_s` moved with `replace` where one joint at its cap cannot reach it).
    - `tool_speed_m_s`: turning joint 1 alone by θ over dt gives 2·r·sin(θ/2)/dt, with r the tool's horizontal distance from joint 1's axis (`joint_origins_m(q)[0]`), to 1e-9 m/s.
-   - Two broken checks give two reasons in one error.
-   - NaN or inf in q or dq raises `SafetyViolation`; a wrong shape raises `ValueError`; a bool array raises `TypeError`; `dt_s` of 0, -0.02, NaN or inf raises `ValueError`.
+   - Two broken checks give two reasons in one error, including a target check and a speed check broken by the same waypoint; `SafetyViolation` with no reasons raises `ValueError`.
+   - NaN or inf in q or dq raises `SafetyViolation`; a wrong shape raises `ValueError`; a bool array raises `TypeError`; `dt_s` of 0, -0.02, NaN or inf raises `ValueError`; `dt_s` of `True` or a string raises `TypeError`; `tool_speed_m_s` with NaN in q raises `ValueError`.
+   - `FaultClass` lists exactly four classes (`bc70f78` updated `tests/test_backend_contract.py` for your decision; confirm it).
    - The input arrays are unchanged after each call.
 
 **How we prove it works:** `pytest tests/test_gate.py -q` (all pass), then `pytest -q -m "not slow and not hardware"`, `ruff check .`, `ruff format --check .` (it also formats the Python block in this file), and pre-commit on the staged files.
@@ -120,7 +122,7 @@ Verified D3 directly against `passes()` in `notebooks/limits-check-2026-12-14/ar
 - **Only the tool point and the joint origins are checked.** Links between them, the gripper fingers and any payload are not (section 6: self-collision and labware need the whole-arm check, WP1d). M1 keeps the table clear.
 - **The model.** The gate is only as right as the URDF: the TCP is measured at Gate 3, and the gravity cap uses the empty-arm model (M1 stays under 0.14 kg at the tool).
 - **Floating point at a bound.** A trajectory ending exactly on a limit passes; one computed 1e-15 beyond it is refused, which fails closed. Inc 6 rounds its duration up, so planned waypoints keep a margin.
-- **Stop conditions:** you reject D1, so this step either becomes one oversized step or waits for question 10; or you reject D2, so you name the class for refusals.
+- **Stop conditions:** resolved on 2026-12-16 (D1 approved; D2 changed to `REFUSED`).
 
 ## 7. Questions for Claude
 (Left empty; the implementer fills it.)
