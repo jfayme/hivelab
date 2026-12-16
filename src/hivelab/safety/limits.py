@@ -13,6 +13,7 @@ import hashlib
 import io
 import itertools
 import math
+import numbers
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,11 +123,15 @@ class RobotLimits:
 
     Each field is one CSV row: ``input`` and ``quantity`` joined, with the unit last.
     The per-joint rows are (6,) float arrays, joints 1-6 in order, copied in and
-    read-only. Build it with ``load_limits``. A direct construction (in tests) runs the
-    same consistency checks, but its ``sha256`` then describes no file.
+    read-only; the scalars are stored as ``float``. Build it with ``load_limits``. A
+    direct construction (in tests) runs the same type and consistency checks, but its
+    ``sha256`` then describes no file.
 
     Raises
     ------
+    TypeError
+        If a number field holds bool or non-numeric values, or ``fault_stop_behaviour``
+        is not a ``StopBehaviour``.
     ValueError
         If a per-joint field does not have shape (6,), or if values contradict each
         other; every contradiction is listed in one error.
@@ -168,14 +173,33 @@ class RobotLimits:
     path: Path  # absolute path of the file loaded
 
     def __post_init__(self) -> None:
-        """Store read-only copies of the per-joint arrays, then check consistency."""
-        # The dataclass is frozen, so the copies are stored with object.__setattr__.
+        """Check the types, store read-only copies, then check consistency."""
+        # load_limits passes only checked floats, but a direct construction could pass
+        # anything: NumPy would quietly read True as 1.0 and the string "0.5" as 0.5. So
+        # only integer or float values are accepted (NumPy does not count bool as an
+        # integer). The dataclass is frozen, so values are stored with object.__setattr__.
         for name in _PER_JOINT_FIELDS:
-            array = np.array(getattr(self, name), dtype=np.float64)  # np.array copies
-            if array.shape != (N_JOINTS,):
-                raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
+            values = np.asarray(getattr(self, name))
+            is_integer = np.issubdtype(values.dtype, np.integer)
+            is_float = np.issubdtype(values.dtype, np.floating)
+            if not (is_integer or is_float):
+                raise TypeError(f"{name} must hold real numbers, got dtype {values.dtype}")
+            if values.shape != (N_JOINTS,):
+                raise ValueError(f"{name} must have shape ({N_JOINTS},), got {values.shape}")
+            array = values.astype(np.float64)  # astype copies, so the caller's array is free
             array.flags.writeable = False
             object.__setattr__(self, name, array)
+
+        # Python counts True as the number 1, so bool is rejected before the number check.
+        for name in _SCALAR_FIELDS:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise TypeError(f"{name} must be a real number, got {value!r}")
+            object.__setattr__(self, name, float(value))
+        if not isinstance(self.fault_stop_behaviour, StopBehaviour):
+            raise TypeError(
+                f"fault_stop_behaviour must be a StopBehaviour, got {self.fault_stop_behaviour!r}"
+            )
 
         problems = self._contradictions()
         if problems:
