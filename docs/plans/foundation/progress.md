@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 1 / 14 increments complete (7%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 2 — Robot model (`NEXT UP`; sub-plan to write, plan-roadmap Mode 2)
+- **Current focus:** Inc 2 — Robot model (`PLANNED`; awaiting Gemini's sci- pre-check, then your approval)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -24,7 +24,7 @@
 | Step | Title | Phase | Owner (build / test) | Status | Sub-Plan | Commit | Verified |
 |---|---|---|---|---|---|---|---|
 | 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
-| 2 | Robot model | 1 · offline | Claude / Gemini | PENDING | — | — | — |
+| 2 | Robot model | 1 · offline | Claude / Gemini | PLANNED | [02-robot-model.md](./02-robot-model.md) | — | — |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
@@ -56,3 +56,9 @@
 - **Resolution (2026-12-16):** you turned Smart App Control off (state now `Off`). Re-run by Claude: `import pinocchio` prints `3.9.0`; `pytest -q -m "not slow and not hardware"`: 4 passed, 2 warnings; `ruff check .`: all checks passed; `ruff format --check .`: 31 files already formatted; `pre-commit run --all-files`: every hook passes except `protect-known-answers`, which by design fails whenever `tests/known_answers/` is in the file set (`--all-files` always includes it; on staged files it passes, as Inc 1 touches nothing there).
 - **Deviations / Notes for later steps:** None. Third-party deprecation warnings observed on import (`hppfcl` → `coal` inside Pinocchio 3.9; `zmq.eventloop.ioloop` inside `meshcat` 0.3.2); `numpy` resolved to 2.5.5 and `motorbridge==0.6.1` imports cleanly after `--prune`.
 - **Blockers / Decisions needed:** none. Note for later steps: with Smart App Control on, Windows blocked unsigned conda DLLs by reputation (passed 2026-12-15, failed 2026-12-16); keep it off on this laptop, or expect the same failure after a reinstall.
+
+### Inc 2 — Robot model (`PLANNED` · 2026-12-16)
+- **Sub-plan:** [02-robot-model.md](./02-robot-model.md)
+- **Pre-check (sci-):** awaiting Gemini (sci-review, sub-plan mode)
+- **Approved:** awaiting approval
+- **Decision needed from you:** TCP rows in `robot_geometry.csv` now or at Gate 3 (sub-plan section 2).
