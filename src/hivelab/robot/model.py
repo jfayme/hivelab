@@ -3,7 +3,8 @@
 All quantities are SI: angles in rad, lengths in m, torques in N·m. The base frame is
 the URDF ``base_link``, and ``T_a_b`` is the pose of frame b in frame a (4x4, metres).
 The model computes for any finite joint angles; joint ranges are checked by the
-safety gate, not here.
+safety gate, not here. Each function raises ValueError for a wrong shape or a
+non-finite angle, and TypeError for bool or non-numeric angles.
 """
 
 import functools
@@ -51,14 +52,32 @@ def _load_model() -> tuple[pin.Model, int]:
     if model_joint_names != JOINT_NAMES:
         raise ValueError(f"expected joints {JOINT_NAMES}, the model has {model_joint_names}")
 
+    # The names alone do not fix the size: Pinocchio gives a URDF "continuous" joint two
+    # configuration values (cos and sin of the angle). So check nq and nv, and check that
+    # the tool frame survived the reduction, on the model that is actually returned.
+    n_joints = len(JOINT_NAMES)
+    if model.nq != n_joints or model.nv != n_joints:
+        raise ValueError(f"expected nq = nv = {n_joints}, got nq = {model.nq}, nv = {model.nv}")
+    if not model.existFrame(TCP_FRAME):
+        raise ValueError(f"the reduced model has no frame named {TCP_FRAME!r}")
+
     # Set gravity explicitly, so a change of Pinocchio's default cannot shift the torques.
     model.gravity.linear = np.array([0.0, 0.0, -GRAVITY_M_S2])
     return model, model.getFrameId(TCP_FRAME)
 
 
 def _checked_q(q_rad: np.ndarray) -> np.ndarray:
-    """Return q_rad as a float array; raise ValueError unless it holds six finite angles."""
-    q = np.asarray(q_rad, dtype=float)
+    """Return q_rad as a float array; raise unless it holds six finite real angles."""
+    q = np.asarray(q_rad)
+
+    # NumPy would quietly read True as 1.0 rad and the string "0.5" as 0.5 rad, so only
+    # integer or float input is accepted. NumPy does not count bool as an integer type.
+    is_integer = np.issubdtype(q.dtype, np.integer)
+    is_float = np.issubdtype(q.dtype, np.floating)
+    if not (is_integer or is_float):
+        raise TypeError(f"q_rad must hold real numbers, got dtype {q.dtype}")
+    q = q.astype(float)
+
     if q.shape != (len(JOINT_NAMES),):
         raise ValueError(f"q_rad must have shape ({len(JOINT_NAMES)},), got {q.shape}")
     if not np.all(np.isfinite(q)):

@@ -39,8 +39,8 @@ def _read_only_copy(name: str, values: object, integer: bool) -> np.ndarray:
         raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
 
     # astype always copies, so the caller's array and the reading stay independent.
-    # "safe" casting raises instead of wrapping a value that does not fit (for example
-    # a uint64 sequence number above the int64 range).
+    # "safe" casting decides by dtype, not by value: it refuses every uint64 array, even
+    # one holding 0-5, because some uint64 values would wrap to negative int64 numbers.
     copy = array.astype(np.int64 if integer else np.float64, casting="safe")
     copy.flags.writeable = False
     return copy
