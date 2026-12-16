@@ -1,6 +1,6 @@
 # ADR-0006: Low-level control and stop behaviour
 
-**Status:** Accepted (2026-12-15)
+**Status:** Accepted (2026-12-15); amended 2026-12-16 (fault class `REFUSED`, step 05a D2)
 
 ## Context
 
@@ -26,12 +26,13 @@ The reBot B601-RS uses RobStride RS06 motors on joints 1-3 (rated 11 N·m, peak 
   - **Layer 1 (`fault,stop_behaviour = hold`):** On any fault or signal flag, the motion loop holds the **last commanded** target, never live feedback.
   - **Layer 2 (`ArmController` session: `IDLE`, `MOVING`, `HOLDING`, `LATCHED`):**
     1. In `HOLDING`, continues sending the last commanded target at 50 Hz (keeping feedback fresh) and checking age, plausibility, and temperature; holding longer than 60 s raises an alert only and moves nothing on a timer.
-    2. **`SAFE_PARK`**, called Class A until 2026-12-16 (90 °C with fresh feedback and no tracking or motor fault): safe park (M1: direct joint path if all 41 evenly spaced points pass `check_waypoint` with no relaxed limits, else hold and alert; post-IK: lift to `park,z_clear` = 0.50 m, retract, rotate, fold), then `torque_off`, `LATCHED`.
-    3. **`STOP_AND_ALERT`**, called Class B until 2026-12-16 (tracking error or collision, stale or corrupt feedback, motor fault): hold and alert; never move automatically.
-    4. **Backstop for every fault:** 125 °C, failed safe park, or physical 48 V E-stop → `torque_off`, `LATCHED` (with torque off, joints 2-3 drop unless folded; accepted 2026-12-14).
-    5. **Signals:** Ctrl-C (and `SIGTERM` and `SIGHUP` on Ubuntu) sets a flag only; the 50 Hz loop holds the last commanded target within one cycle; the signal handler sends nothing to the motors.
-    6. **Latch clearing:** `LATCHED` clears only on explicit human confirmation when every motor reads ≤ 60 °C.
-    7. **Session close:** At park, `torque_off`; anywhere else, keeps holding and asks the human to choose between parking (if the 41-point check passes) and `torque_off`.
+    2. **`REFUSED`**, added 2026-12-16 (a target or waypoint the safety gate refuses before any of the command is sent): nothing moves; the session keeps its state (`IDLE` or `HOLDING`), reports every reason and accepts the next command.
+    3. **`SAFE_PARK`**, called Class A until 2026-12-16 (90 °C with fresh feedback and no tracking or motor fault): safe park (M1: direct joint path if all 41 evenly spaced points pass `check_waypoint` with no relaxed limits, else hold and alert; post-IK: lift to `park,z_clear` = 0.50 m, retract, rotate, fold), then `torque_off`, `LATCHED`.
+    4. **`STOP_AND_ALERT`**, called Class B until 2026-12-16 (tracking error or collision, stale or corrupt feedback, motor fault): hold and alert; never move automatically.
+    5. **Backstop for every fault:** 125 °C, failed safe park, or physical 48 V E-stop → `torque_off`, `LATCHED` (with torque off, joints 2-3 drop unless folded; accepted 2026-12-14).
+    6. **Signals:** Ctrl-C (and `SIGTERM` and `SIGHUP` on Ubuntu) sets a flag only; the 50 Hz loop holds the last commanded target within one cycle; the signal handler sends nothing to the motors.
+    7. **Latch clearing:** `LATCHED` clears only on explicit human confirmation when every motor reads ≤ 60 °C.
+    8. **Session close:** At park, `torque_off`; anywhere else, keeps holding and asks the human to choose between parking (if the 41-point check passes) and `torque_off`.
 - **Fallback:** Switch to motor-side **PP/CSP** profiles (`vlim`) if M0 (Gate 3) or Inc 13 show unacceptable timing jitter on Ubuntu.
 
 ## Consequences

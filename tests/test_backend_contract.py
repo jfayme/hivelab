@@ -213,9 +213,19 @@ def test_stop_behaviour_matches_known_answers_csv() -> None:
     assert parsed.value == row["expected"]
 
 
-def test_fault_class_has_exactly_the_three_responses() -> None:
-    assert {member.name for member in FaultClass} == {"SAFE_PARK", "STOP_AND_ALERT", "BACKSTOP"}
-    assert {member.value for member in FaultClass} == {"safe_park", "stop_and_alert", "backstop"}
+def test_fault_class_has_exactly_the_four_responses() -> None:
+    assert {member.name for member in FaultClass} == {
+        "REFUSED",
+        "SAFE_PARK",
+        "STOP_AND_ALERT",
+        "BACKSTOP",
+    }
+    assert {member.value for member in FaultClass} == {
+        "refused",
+        "safe_park",
+        "stop_and_alert",
+        "backstop",
+    }
 
 
 def test_arm_backend_protocol_runtime_check() -> None:

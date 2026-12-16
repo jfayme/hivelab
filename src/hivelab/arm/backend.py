@@ -127,12 +127,16 @@ class StopBehaviour(Enum):
 
 
 class FaultClass(Enum):
-    """The three fault responses of ``foundation.md`` section 6, named by what the session does.
+    """The four responses of ``foundation.md`` section 6, named by what the session does.
 
     The cause of a fault goes in the violation's reason text, not in its class. Until
-    2026-12-16 the plan called these Class A, Class B and the backstop.
+    2026-12-16 the plan called the last three Class A, Class B and the backstop.
     """
 
+    # A command the gate refuses before any of it is sent (added 2026-12-16, step 05a D2):
+    # nothing moves, the session keeps its state and reports every reason; the next
+    # command may be sent.
+    REFUSED = "refused"
     # 90 °C with fresh feedback, no tracking or motor fault: safe park, then torque off, LATCHED.
     SAFE_PARK = "safe_park"
     # Tracking error or collision, stale or corrupt feedback, motor fault: hold and alert;
