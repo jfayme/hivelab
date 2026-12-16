@@ -211,9 +211,9 @@ def test_stop_behaviour_matches_known_answers_csv() -> None:
     assert parsed is StopBehaviour.HOLD
 
 
-def test_fault_class_has_exactly_a_b_and_backstop() -> None:
-    assert {member.name for member in FaultClass} == {"A", "B", "BACKSTOP"}
-    assert {member.value for member in FaultClass} == {"A", "B", "backstop"}
+def test_fault_class_has_exactly_the_three_responses() -> None:
+    assert {member.name for member in FaultClass} == {"SAFE_PARK", "STOP_AND_ALERT", "BACKSTOP"}
+    assert {member.value for member in FaultClass} == {"safe_park", "stop_and_alert", "backstop"}
 
 
 def test_arm_backend_protocol_runtime_check() -> None:

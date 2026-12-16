@@ -127,13 +127,17 @@ class StopBehaviour(Enum):
 
 
 class FaultClass(Enum):
-    """The three fault responses of ``foundation.md`` section 6; the class sets the action."""
+    """The three fault responses of ``foundation.md`` section 6, named by what the session does.
+
+    The cause of a fault goes in the violation's reason text, not in its class. Until
+    2026-12-16 the plan called these Class A, Class B and the backstop.
+    """
 
     # 90 °C with fresh feedback, no tracking or motor fault: safe park, then torque off, LATCHED.
-    A = "A"
+    SAFE_PARK = "safe_park"
     # Tracking error or collision, stale or corrupt feedback, motor fault: hold and alert;
     # never move automatically.
-    B = "B"
+    STOP_AND_ALERT = "stop_and_alert"
     # 125 °C or a failed safe park: torque off, LATCHED. (The physical E-stop is not a class:
     # it cuts power outside the software, which then sees stale feedback.)
     BACKSTOP = "backstop"
