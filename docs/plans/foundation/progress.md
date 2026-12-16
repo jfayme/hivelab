@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 3 / 14 increments complete (21%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 3 — Backend contract (`DONE`: built `46295d0`, tested `38280a0`, fault classes renamed `c7a6431`; awaiting `sci-review` of step 03 commits, then Inc 4 sub-plan)
+- **Current focus:** Inc 4 — Limits loader (`PLANNED`; sub-plan awaiting Gemini's pre-check, then your approval of D1-D4)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -26,7 +26,7 @@
 | 1 | Environment, smoke test, ADRs | 1 · offline | Gemini / Claude | DONE | [01-environment-adrs.md](./01-environment-adrs.md) | `0dff0d7`, `5e71e69` | 2026-12-16 with Smart App Control off: `pinocchio` 3.9.0, `pytest` 4 passed, `ruff` clean |
 | 2 | Robot model | 1 · offline | Claude / Gemini | DONE | [02-robot-model.md](./02-robot-model.md) | `2a57317`, `00f5975` | `pytest tests/test_robot_model.py`: 26 passed, 1 skipped (FK TCP Gate 3); fast suite: 30 passed, 1 skipped; `ruff` + pre-commit clean |
 | 3 | Backend contract | 1 · offline | Claude / Gemini | DONE | [03-backend-contract.md](./03-backend-contract.md) | `46295d0`, `38280a0`, `c7a6431` | `pytest tests/test_backend_contract.py`: 87 passed; fast suite: 117 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
-| 4 | Limits loader | 1 · offline | Claude / Gemini | PENDING | — | — | — |
+| 4 | Limits loader | 1 · offline | Claude / Gemini | PLANNED | [04-limits-loader.md](./04-limits-loader.md) | — | — |
 | 5 | Safety gate | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PENDING | — | — | — |
@@ -89,4 +89,11 @@
   - `ruff format --check .` had failed since `22712a3` on the Python block inside this sub-plan: ruff 0.17.7 (the environment's) formats code blocks in Markdown, while the pre-commit `ruff-format` hook (pinned to ruff v0.8.0) skips `.md` files, so only the full check catches it. Fixed in `46295d0` by running `ruff format` on the file (comment alignment only). Later sub-plans with Python blocks: run `ruff format` on them before committing.
   - The contract leaves three exception types to the backends, as the sub-plan says ("the refusal paths with the backends"): `read_state` when it cannot read, an `enable` refusal, and `TORQUE_OFF` when it cannot be sent. Inc 7 and Inc 10-11 name them and test every docstring rule.
   - Inc 13: your statement that the folded arm is stacked at park confirms what Inc 13 stage 2 states as "may be sitting on its stops"; that wording is updated when Inc 13's sub-plan is written.
-- **Remaining in this step:** Gemini (Neon at High) runs `sci-review` (diff mode) on step 03 commits (`46295d0`, `38280a0`, `c7a6431`), then your diff review (phase 8).
+- **Step sci-review (Gemini, diff mode, 2026-12-16):** SAFE TO MERGE (0 BLOCKER, 0 MAJOR, 2 MINOR) on `46295d0` and `38280a0`. MINOR: (1) the comment in `backend.py` lines 42-44 says "safe" casting rejects a uint64 value above the int64 range, but it rejects every uint64 array, whatever its values (fail-closed either way); (2) `test_backend_contract.py` lines 208-209 assert `StopBehaviour.HOLD` instead of the row's `expected` value, so a deliberate change of `fault,stop_behaviour` would fail the test. Scope: the review did not cover the rename `c7a6431` (its checklist names `FaultClass (A, B, BACKSTOP)`); the rename changes labels only and is left to your diff review. Proposed follow-up, with Inc 2's three MINOR findings (Claude: the comment; Gemini: read `expected` in the test), awaiting your go-ahead.
+- **Remaining in this step:** your diff review (phase 8), including `c7a6431`.
+
+### Inc 4 — Limits loader (`PLANNED` · 2026-12-16)
+- **Sub-plan:** [04-limits-loader.md](./04-limits-loader.md)
+- **Pre-check (sci-):** pending (Gemini)
+- **Approved:** awaiting approval
+- **Decisions for you:** D1 named fields; D2 unit column checked; D3 tolerance 0 and provenance filled; D4 contradictory values refused at load. Question 10's row, if any, arrives with Inc 5.
