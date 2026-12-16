@@ -226,8 +226,8 @@ A frozen `JointState` with `q_rad`, `torque_nm`, `temp_c`, `age_s`, `seq` and `f
 Tests (Gemini): `JointState` refuses wrong shapes and types and cannot be modified; `StopBehaviour` matches the `fault,stop_behaviour` row.
 
 **Inc 4. [Claude; tests Gemini] Limits loader** (`hivelab/safety/limits.py`)
-Load `robot_limits.csv` into a frozen dataclass. Fail on a missing, blank, duplicate or unknown row: the loader checks the set of keys, not a row count, so gripper rows arrive together with the code that uses them. Record the file's SHA-256 for provenance.
-Tests (Gemini): each of those failures raises; the real file loads.
+Load `robot_limits.csv` into a frozen dataclass, `RobotLimits`, with one named field per row and its unit in the name. Fail on a missing, blank, duplicate or unknown row: the loader checks the set of keys, not a row count, so gripper rows arrive together with the code that uses them. Also fail on a wrong unit, a nonzero tolerance, missing provenance (`source`, `verified_by`, an ISO date), a non-finite value, and values that contradict each other: a range with min not below max, a park pose outside its joint range, a non-positive cap, gain or tolerance, and a temperature ladder out of order (D1-D4 in the sub-plan, 2026-12-16). Every problem is listed in one error. Record the file's SHA-256 for provenance.
+Tests (Gemini): each of those failures raises; the real file loads, and every row equals its field.
 
 **Inc 5. [Claude; tests Gemini] Safety gate** (`hivelab/safety/gate.py`; Gate 1, H2)
 - `check_target(q)`: joint ranges; tool box, reach and keep-out on the tool point only; moving-joint floor on joints 3-6; gravity feed-forward within its caps.

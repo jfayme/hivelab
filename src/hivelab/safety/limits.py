@@ -1,0 +1,352 @@
+"""Safety limits of the arm, loaded from the human's ``robot_limits.csv``.
+
+``tests/known_answers/robot_limits.csv`` is the station's only source of safety limits
+(AGENTS.md). ``load_limits`` checks the file's structure: the header, the exact set of
+rows, units, tolerances and provenance. ``RobotLimits`` checks that the values agree
+with each other. Any problem raises; nothing is clamped, defaulted or skipped. Units
+are in the field names: rad, rad/s, rad/s², m, m/s, N·m, s and °C.
+"""
+
+import csv
+import datetime
+import hashlib
+import io
+import itertools
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from hivelab.arm.backend import N_JOINTS, StopBehaviour
+
+# With the editable install of environment.yml ("-e ."), this module stays inside the
+# repository, three folders below its root (src/hivelab/safety/).
+LIMITS_PATH = Path(__file__).resolve().parents[3] / "tests" / "known_answers" / "robot_limits.csv"
+
+_HEADER = ["input", "quantity", "expected", "tolerance", "unit", "source", "verified_by", "date"]
+
+# Rows written once per joint (input joint1 to joint6): quantity -> (field, unit).
+_PER_JOINT_ROWS = {
+    "position_min": ("position_min_rad", "rad"),
+    "position_max": ("position_max_rad", "rad"),
+    "velocity_max": ("velocity_max_rad_s", "rad/s"),
+    "acceleration_max": ("acceleration_max_rad_s2", "rad/s^2"),
+    "mit_kp": ("mit_kp_nm_per_rad", "N*m/rad"),
+    "mit_kd": ("mit_kd_nm_s_per_rad", "N*m*s/rad"),
+    "gravity_ff_max": ("gravity_ff_max_nm", "N*m"),
+}
+
+# Rows written once: (input, quantity) -> (field, unit).
+_SCALAR_ROWS = {
+    ("tcp", "speed_max"): ("tcp_speed_max_m_s", "m/s"),
+    ("workspace", "x_min"): ("workspace_x_min_m", "m"),
+    ("workspace", "x_max"): ("workspace_x_max_m", "m"),
+    ("workspace", "y_min"): ("workspace_y_min_m", "m"),
+    ("workspace", "y_max"): ("workspace_y_max_m", "m"),
+    ("workspace", "z_min"): ("workspace_z_min_m", "m"),
+    ("workspace", "z_max"): ("workspace_z_max_m", "m"),
+    ("workspace", "reach_max"): ("workspace_reach_max_m", "m"),
+    ("workspace", "base_keepout_radius"): ("workspace_base_keepout_radius_m", "m"),
+    ("workspace", "joint_z_min"): ("workspace_joint_z_min_m", "m"),
+    ("park", "z_clear"): ("park_z_clear_m", "m"),
+    ("settle", "joint_error_max"): ("settle_joint_error_max_rad", "rad"),
+    ("tracking", "joint_error_max"): ("tracking_joint_error_max_rad", "rad"),
+    ("tracking", "grace_s"): ("tracking_grace_s", "s"),
+    ("feedback", "age_max"): ("feedback_age_max_s", "s"),
+    ("feedback", "jump_max"): ("feedback_jump_max_rad", "rad"),
+    ("motor", "temperature_warn"): ("motor_temperature_warn_c", "degC"),
+    ("motor", "temperature_park_and_cool"): ("motor_temperature_park_and_cool_c", "degC"),
+    ("motor", "temperature_final"): ("motor_temperature_final_c", "degC"),
+    ("motor", "temperature_resume"): ("motor_temperature_resume_c", "degC"),
+}
+
+# The stop behaviour is a word, not a number: its unit column lists the allowed words.
+_STOP_KEY = ("fault", "stop_behaviour")
+
+
+def _numeric_row_table() -> dict[tuple[str, str], tuple[str, int | None, str]]:
+    """Map every numeric row's (input, quantity) to its field, joint index and unit."""
+    table = {}
+    for joint_index in range(N_JOINTS):
+        joint = f"joint{joint_index + 1}"
+        for quantity, (field, unit) in _PER_JOINT_ROWS.items():
+            table[(joint, quantity)] = (field, joint_index, unit)
+        # The park pose is written the other way round: input park_pose, quantity jointN.
+        table[("park_pose", joint)] = ("park_pose_rad", joint_index, "rad")
+    for key, (field, unit) in _SCALAR_ROWS.items():
+        table[key] = (field, None, unit)
+    return table
+
+
+_NUMERIC_ROWS = _numeric_row_table()
+_PER_JOINT_FIELDS = (*[field for field, _ in _PER_JOINT_ROWS.values()], "park_pose_rad")
+_SCALAR_FIELDS = tuple(field for field, _ in _SCALAR_ROWS.values())
+
+# Caps, gains and tolerances that must be strictly positive: a zero or negative value is
+# a typo (kd = 0, for example, would make DAMP drop the arm instead of letting it sink).
+_POSITIVE_FIELDS = (
+    "velocity_max_rad_s",
+    "acceleration_max_rad_s2",
+    "mit_kp_nm_per_rad",
+    "mit_kd_nm_s_per_rad",
+    "gravity_ff_max_nm",
+    "tcp_speed_max_m_s",
+    "workspace_reach_max_m",
+    "workspace_base_keepout_radius_m",
+    "settle_joint_error_max_rad",
+    "tracking_joint_error_max_rad",
+    "tracking_grace_s",
+    "feedback_age_max_s",
+    "feedback_jump_max_rad",
+)
+
+# The temperature ladder, lowest first; out of order, a stage would be skipped.
+_TEMPERATURE_LADDER = (
+    "motor_temperature_resume_c",
+    "motor_temperature_warn_c",
+    "motor_temperature_park_and_cool_c",
+    "motor_temperature_final_c",
+)
+
+
+def _problem_list(title: str, problems: list[str]) -> str:
+    """Format problems as one error message, one per line."""
+    return f"{title}: {len(problems)} problem(s)\n" + "\n".join(f"- {p}" for p in problems)
+
+
+@dataclass(frozen=True, eq=False)
+class RobotLimits:
+    """The station's safety limits, as set by the human in ``robot_limits.csv``.
+
+    Each field is one CSV row: ``input`` and ``quantity`` joined, with the unit last.
+    The per-joint rows are (6,) float arrays, joints 1-6 in order, copied in and
+    read-only. Build it with ``load_limits``. A direct construction (in tests) runs the
+    same consistency checks, but its ``sha256`` then describes no file.
+
+    Raises
+    ------
+    ValueError
+        If a per-joint field does not have shape (6,), or if values contradict each
+        other; every contradiction is listed in one error.
+    """
+
+    # Per joint: (6,) float arrays, joints 1-6 in order, read-only.
+    position_min_rad: np.ndarray
+    position_max_rad: np.ndarray
+    velocity_max_rad_s: np.ndarray
+    acceleration_max_rad_s2: np.ndarray
+    mit_kp_nm_per_rad: np.ndarray
+    mit_kd_nm_s_per_rad: np.ndarray
+    gravity_ff_max_nm: np.ndarray
+    park_pose_rad: np.ndarray
+    # Scalars.
+    tcp_speed_max_m_s: float
+    workspace_x_min_m: float
+    workspace_x_max_m: float
+    workspace_y_min_m: float
+    workspace_y_max_m: float
+    workspace_z_min_m: float
+    workspace_z_max_m: float
+    workspace_reach_max_m: float
+    workspace_base_keepout_radius_m: float
+    workspace_joint_z_min_m: float
+    park_z_clear_m: float
+    settle_joint_error_max_rad: float
+    tracking_joint_error_max_rad: float
+    tracking_grace_s: float
+    feedback_age_max_s: float
+    feedback_jump_max_rad: float
+    motor_temperature_warn_c: float
+    motor_temperature_park_and_cool_c: float
+    motor_temperature_final_c: float
+    motor_temperature_resume_c: float
+    fault_stop_behaviour: StopBehaviour
+    # Provenance.
+    sha256: str  # hex digest of the file's bytes: the same bytes that were parsed
+    path: Path  # absolute path of the file loaded
+
+    def __post_init__(self) -> None:
+        """Store read-only copies of the per-joint arrays, then check consistency."""
+        # The dataclass is frozen, so the copies are stored with object.__setattr__.
+        for name in _PER_JOINT_FIELDS:
+            array = np.array(getattr(self, name), dtype=np.float64)  # np.array copies
+            if array.shape != (N_JOINTS,):
+                raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
+            array.flags.writeable = False
+            object.__setattr__(self, name, array)
+
+        problems = self._contradictions()
+        if problems:
+            raise ValueError(_problem_list("robot limits contradict each other", problems))
+
+    def _contradictions(self) -> list[str]:
+        """List the values that break an ordering or sign the design implies."""
+        problems = []
+
+        # Every number must be finite: Python's float() accepts "nan" and "inf".
+        for name in (*_PER_JOINT_FIELDS, *_SCALAR_FIELDS):
+            if not np.all(np.isfinite(getattr(self, name))):
+                problems.append(f"{name} must be finite, got {getattr(self, name)}")
+
+        # Each joint needs a real range, with the park pose inside it; otherwise the
+        # park would be refused only when it is needed, during a thermal park.
+        for k in range(N_JOINTS):
+            low, high = self.position_min_rad[k], self.position_max_rad[k]
+            park = self.park_pose_rad[k]
+            if not low < high:
+                problems.append(
+                    f"joint{k + 1}: position_min_rad {low} is not below position_max_rad {high}"
+                )
+            if not low <= park <= high:
+                problems.append(f"joint{k + 1}: park_pose_rad {park} is outside [{low}, {high}]")
+
+        for name in _POSITIVE_FIELDS:
+            if not np.all(np.asarray(getattr(self, name)) > 0):
+                problems.append(f"{name} must be positive, got {getattr(self, name)}")
+
+        # The workspace box needs a size on every axis.
+        for axis in ("x", "y", "z"):
+            low = getattr(self, f"workspace_{axis}_min_m")
+            high = getattr(self, f"workspace_{axis}_max_m")
+            if not low < high:
+                problems.append(
+                    f"workspace_{axis}_min_m {low} is not below workspace_{axis}_max_m {high}"
+                )
+
+        for lower, upper in itertools.pairwise(_TEMPERATURE_LADDER):
+            low, high = getattr(self, lower), getattr(self, upper)
+            if not low < high:
+                problems.append(f"{lower} {low} is not below {upper} {high}")
+        return problems
+
+
+def _finite_float(text: str) -> float | None:
+    """Return text as a finite float, or None if it is not one."""
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _is_iso_date(text: str) -> bool:
+    """Return True for a real calendar date written exactly as YYYY-MM-DD."""
+    # date.fromisoformat alone also accepts "20261214" and "2026-W50-1" (Python 3.11+).
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text) is None:
+        return False
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:  # for example 2026-13-01
+        return False
+    return True
+
+
+def _read_row(key: tuple[str, str], row: dict[str, str]) -> tuple[object, list[str]]:
+    """Read one known row; return its value (None if unreadable) and its problems."""
+    problems = []
+
+    # Provenance: every limit says why it was set, by whom and when.
+    for column in ("source", "verified_by", "date"):
+        if row[column].strip() == "":
+            problems.append(f"{column} is blank")
+    if row["date"].strip() != "" and not _is_iso_date(row["date"]):
+        problems.append(f"date must be YYYY-MM-DD, got {row['date']!r}")
+
+    # A limit is a bound, not a measured value, so a tolerance has no defined meaning.
+    if _finite_float(row["tolerance"]) != 0.0:
+        problems.append(f"tolerance must be 0, got {row['tolerance']!r}")
+
+    if key == _STOP_KEY:
+        # Exactly the enum's words, each once, so the CSV and the code name the same set.
+        allowed = row["unit"].split("|")
+        enum_values = {behaviour.value for behaviour in StopBehaviour}
+        if len(allowed) != len(StopBehaviour) or set(allowed) != enum_values:
+            problems.append(f"unit must list {sorted(enum_values)} once each, got {row['unit']!r}")
+        try:
+            return StopBehaviour(row["expected"]), problems
+        except ValueError:
+            return None, [*problems, f"unknown stop behaviour {row['expected']!r}"]
+
+    unit = _NUMERIC_ROWS[key][2]
+    if row["unit"] != unit:
+        problems.append(f"unit must be {unit!r}, got {row['unit']!r}")
+    value = _finite_float(row["expected"])
+    if value is None:
+        problems.append(f"value must be a finite number, got {row['expected']!r}")
+    return value, problems
+
+
+def load_limits(path: Path = LIMITS_PATH) -> RobotLimits:
+    """Load and check the safety limits in ``robot_limits.csv``.
+
+    Parameters
+    ----------
+    path : Path
+        The CSV file; by default the human's ``tests/known_answers/robot_limits.csv``.
+
+    Returns
+    -------
+    RobotLimits
+        Every limit in the file, with the file's SHA-256 and absolute path.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the file does not exist.
+    ValueError
+        If the header differs; otherwise one error listing every problem found: a
+        missing, duplicate, unknown or ragged row, a blank or non-finite value, a wrong
+        unit, a nonzero tolerance, missing provenance, or contradicting values.
+    """
+    path = Path(path).resolve()
+
+    # Read the file once and hash those same bytes, so the hash always describes the
+    # values in use; a second read could see a file edited in between.
+    raw = path.read_bytes()
+    reader = csv.reader(io.StringIO(raw.decode("utf-8"), newline=""))
+    header = next(reader, None)
+    if header != _HEADER:
+        raise ValueError(f"{path.name}: the header must be {_HEADER}, got {header}")
+
+    values: dict[str, object] = {name: [math.nan] * N_JOINTS for name in _PER_JOINT_FIELDS}
+    first_line: dict[tuple[str, str], int] = {}
+    problems: list[str] = []
+    for fields in reader:
+        if not fields:  # an empty line
+            continue
+        # A ragged row (for example an unquoted comma in `source`) would shift columns.
+        if len(fields) != len(_HEADER):
+            problems.append(f"line {reader.line_num}: {len(fields)} fields, not {len(_HEADER)}")
+            continue
+        row = dict(zip(_HEADER, fields, strict=True))
+        key = (row["input"], row["quantity"])
+        where = f"line {reader.line_num} ({row['input']},{row['quantity']})"
+        if key in first_line:
+            problems.append(f"{where}: duplicate of line {first_line[key]}")
+            continue
+        first_line[key] = reader.line_num
+        if key not in _NUMERIC_ROWS and key != _STOP_KEY:
+            problems.append(f"{where}: unknown row")
+            continue
+
+        value, row_problems = _read_row(key, row)
+        problems.extend(f"{where}: {problem}" for problem in row_problems)
+        if key == _STOP_KEY:
+            values["fault_stop_behaviour"] = value
+            continue
+        field, joint_index, _ = _NUMERIC_ROWS[key]
+        if joint_index is None:
+            values[field] = value
+        else:
+            values[field][joint_index] = value
+
+    # The key set, not a row count, decides: every expected row must be present.
+    for key in (*_NUMERIC_ROWS, _STOP_KEY):
+        if key not in first_line:
+            problems.append(f"missing row {key[0]},{key[1]}")
+    if problems:
+        raise ValueError(_problem_list(path.name, problems))
+
+    return RobotLimits(**values, sha256=hashlib.sha256(raw).hexdigest(), path=path)
