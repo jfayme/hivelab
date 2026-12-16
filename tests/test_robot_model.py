@@ -146,7 +146,29 @@ def test_joint_origins_order_and_chain_invariance(q_rad: np.ndarray) -> None:
         perturbed_origins = joint_origins_m(q_perturbed)
         displacements_m = np.linalg.norm(perturbed_origins - base_origins, axis=1)
 
-        # Moving joint k cannot shift joints 1..k (rows 0..joint_idx), while joints k+1..6 move.
+        # Moving joint k cannot shift joints 1..k (rows 0..joint_idx) at any pose.
+        assert np.all(displacements_m[: joint_idx + 1] <= 1e-12)
+
+
+@pytest.mark.parametrize(
+    "q_rad",
+    [
+        np.zeros(len(JOINT_NAMES)),
+        np.array([0.3, 0.7, 1.1, -0.4, 0.5, -0.6]),
+        np.array([-0.8, 1.2, 0.6, 0.7, -0.9, 1.0]),
+    ],
+)
+def test_joint_origins_downstream_move_at_fixed_poses(q_rad: np.ndarray) -> None:
+    # Check downstream motion at fixed non-singular poses where every origin k+1..6 sits
+    # clearly off joint k's axis, avoiding the measure-zero random-pose flake risk.
+    base_origins = joint_origins_m(q_rad)
+    step_rad = 0.2
+    for joint_idx in range(len(JOINT_NAMES) - 1):
+        q_perturbed = q_rad.copy()
+        q_perturbed[joint_idx] += step_rad
+        perturbed_origins = joint_origins_m(q_perturbed)
+        displacements_m = np.linalg.norm(perturbed_origins - base_origins, axis=1)
+
         assert np.all(displacements_m[: joint_idx + 1] <= 1e-12)
         assert np.all(displacements_m[joint_idx + 1 :] > 1e-6)
 
@@ -189,6 +211,29 @@ def test_urdf_sha256_matches_source_md() -> None:
 def test_invalid_q_raises_value_error(func, bad_q: np.ndarray) -> None:
     with pytest.raises(ValueError):
         func(bad_q)
+
+
+@pytest.mark.parametrize("func", [fk_tcp, joint_origins_m, gravity_torque_nm])
+@pytest.mark.parametrize(
+    "bad_q",
+    [
+        [True, False, True, False, True, False],
+        np.array([True, False, True, False, True, False], dtype=bool),
+        ["0.5"] * len(JOINT_NAMES),
+        np.array([0.0] * len(JOINT_NAMES), dtype=object),
+    ],
+)
+def test_non_numeric_and_bool_q_raises_type_error(func, bad_q: object) -> None:
+    with pytest.raises(TypeError):
+        func(bad_q)
+
+
+@pytest.mark.parametrize("func", [fk_tcp, joint_origins_m, gravity_torque_nm])
+def test_integer_list_q_matches_float_zeros(func) -> None:
+    np.testing.assert_array_equal(
+        func([0] * len(JOINT_NAMES)),
+        func(np.zeros(len(JOINT_NAMES))),
+    )
 
 
 def test_returned_arrays_are_fresh_copies() -> None:

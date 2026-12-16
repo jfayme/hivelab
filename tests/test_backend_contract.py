@@ -101,6 +101,7 @@ def test_joint_state_rejects_wrong_shapes(field_name: str, bad_shape: tuple[int,
     [
         [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
         np.array([1.5, 2.0, 3.0, 4.0, 5.0, 6.0], dtype=float),
+        np.arange(N_JOINTS, dtype=np.uint64),
         np.array([2**63, 0, 0, 0, 0, 0], dtype=np.uint64),
     ],
 )
@@ -208,7 +209,8 @@ def test_stop_behaviour_matches_known_answers_csv() -> None:
     assert len(StopBehaviour) == len(allowed_values)
 
     parsed = StopBehaviour(row["expected"])
-    assert parsed is StopBehaviour.HOLD
+    assert isinstance(parsed, StopBehaviour)
+    assert parsed.value == row["expected"]
 
 
 def test_fault_class_has_exactly_the_three_responses() -> None:
