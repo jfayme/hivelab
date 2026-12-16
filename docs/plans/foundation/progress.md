@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-16
 - **Overall progress:** 1 / 14 increments complete (7%); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 2 — Robot model (`PLANNED`; awaiting Gemini's sci- pre-check, then your approval)
+- **Current focus:** Inc 2 — Robot model (`PLANNED`, approved 2026-12-16; Claude builds, Gemini tests)
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -59,6 +59,6 @@
 
 ### Inc 2 — Robot model (`PLANNED` · 2026-12-16)
 - **Sub-plan:** [02-robot-model.md](./02-robot-model.md)
-- **Pre-check (sci-):** FIX FIRST (Gemini, `5f2b935`); findings applied by Claude (`198c258`); re-check by Gemini pending
-- **Approved:** awaiting approval
-- **Decision needed from you:** TCP rows in `robot_geometry.csv` now or at Gate 3 (sub-plan section 2).
+- **Pre-check (sci-):** FIX FIRST (Gemini, `5f2b935`); findings applied by Claude (`198c258`); re-check PASS (Gemini, `18d5f31`)
+- **Approved:** 2026-12-16
+- **TCP rows:** not stated in the approval (the message kept the placeholder `<now / Gate 3>`). `robot_geometry.csv` has no TCP rows, so the FK known-answer test is skipped until you add them.
