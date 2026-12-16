@@ -19,7 +19,7 @@ Gemini brief: skipped; this plan came straight out of the set-up session. Gemini
 | H2 | `feedback,jump_max` from 0.05 to a fixed 0.025 rad (your CSV edit, below); a 3-sample startup consensus before `enable()`; sequence numbers checked; measured speed over the true time between readings. | section 6; Inc 5, 10 |
 | H3 | The whole backend contract is fixed in Inc 3: `JointState` with per-motor age, sequence, torque, temperature and fault flags; `command_position(q_rad, dq_rad_s, tau_ff_nm)`; `StopBehaviour` and `FaultClass`; a `SimArm` fault injector in Inc 7. | Inc 3, 7 |
 | H4 | All offline increments first; then, on Ubuntu, the read-only backend and M0 at the arm (Gate 3) before any motor-write code. The old step 7 is split into a read-only `mirror` (Inc 9) and a powered `move-joints` (Inc 12). | section 8 |
-| Roadmap | 14 increments (1-13, with 8 split into 8a and 8b), each 30-90 min and about 80-150 lines, built by one model and tested by the other, with 5 gates where you approve. No calendar: a gate opens on its evidence, not on a date (your decision after Gate 1). | section 8 |
+| Roadmap | 15 increments (1-13, with 5 split into 5a and 5b on 2026-12-16 and 8 into 8a and 8b), each 30-90 min and about 80-150 lines, built by one model and tested by the other, with 5 gates where you approve. No calendar: a gate opens on its evidence, not on a date (your decision after Gate 1). | section 8 |
 | M4 | ADRs 0001-0006 written in Inc 1. `joint1,gravity_ff_max` stays 12 N·m. | section 5 |
 
 **Decided by Claude on your delegation (2026-12-15).**
@@ -28,7 +28,7 @@ Gemini brief: skipped; this plan came straight out of the set-up session. Gemini
 
 **Your action before Inc 5.** In `tests/known_answers/robot_limits.csv`, change `feedback,jump_max` from 0.05 to 0.025 rad on the sci- branch (source: your Gate 1 decision H2, 2026-12-15).
 
-**Open, needed before Inc 5 (new 2026-12-15).**
+**Open, needed before Inc 5b (new 2026-12-15; Inc 5 split into 5a and 5b on 2026-12-16).**
 
 10. **Threshold of the measured-speed watch.** The planner times each move so the binding joint peaks at exactly 0.35 rad/s. Measured speed is a finite difference of status-frame positions, which come in steps of 3.835e-4 rad (section 3): at 50 Hz that alone is ±0.019 rad/s, before timestamp jitter and any tracking overshoot. A correct move can therefore read about 0.37 rad/s at its peak and trip a watch set at 0.35. Options:
     - (a) plan every move below the caps by a margin (a new row);
@@ -36,6 +36,8 @@ Gemini brief: skipped; this plan came straight out of the set-up session. Gemini
     - (c) average measured speed over several cycles: less noise, but a fall is seen later.
 
     My recommendation: (b). The gate already holds every commanded waypoint to 0.35 rad/s; the measured watch is there to catch a fall or a runaway, and it should not stop correct moves. The value is yours.
+
+    **Your decision (2026-12-16):** (b), a separate `feedback,speed_max` row. You add its value to `robot_limits.csv` before Inc 5b; until then only its value is open.
 
 **Open, not blocking M1.**
 
@@ -143,7 +145,7 @@ The limits live only in `tests/known_answers/robot_limits.csv` (the template was
 **`robot_limits.csv`: decided by you on 2026-12-11, 2026-12-14 and 2026-12-15.** All 69 rows are in `tests/known_answers/robot_limits.csv`, each with its reason in the `source` column. That file is the reference; this list says how the code uses each value. The ten rows marked **new row** were added on 2026-12-14. One row changes at Gate 1: `feedback,jump_max` (your edit, section 1).
 
 - **Joint ranges** (2026-12-11).
-- **Joint speed 0.35 rad/s and acceleration 0.50 rad/s² on every joint.** They are used three times: the trajectory is planned within them; every waypoint is checked against them; the **measured** speed is watched while moving, so an overspeed (arm falling, runaway) stops the motion. Measured speed comes from successive angles over the true time between them, never from register 0x701A (section 3). The threshold of that watch is question 10.
+- **Joint speed 0.35 rad/s and acceleration 0.50 rad/s² on every joint.** They are used three times: the trajectory is planned within them; every waypoint is checked against them; the **measured** speed is watched while moving, so an overspeed (arm falling, runaway) stops the motion. Measured speed comes from successive angles over the true time between them, never from register 0x701A (section 3). The threshold of that watch is question 10: its own row, `feedback,speed_max` (your decision, 2026-12-16; the value comes before Inc 5b).
 - **Tool speed 0.25 m/s** (ISO 10218-1 reduced speed). It is the binding limit for most multi-joint moves: with every joint at 0.35 rad/s the tool could reach 0.41 m/s (median) and up to 0.58 m/s. The trajectory therefore times each move by tool speed as well as joint speed.
 - **Workspace, checked on the tool point (`gripper_end`) only:** box x 0.05 to 0.53 m, y -0.50 to 0.50 m, z 0.10 to 0.65 m; horizontal reach at most 0.5278 m from the base axis; base keep-out radius 0.16 m. Tool only, because at the zero pose joints 4, 5 and 6 sit 0.03, 0.10 and 0.14 m from the base axis: a keep-out applied to them would refuse the park pose.
 - **Moving-joint floor** (**new row** `workspace,joint_z_min` = 0.08 m): the origins of joints 3-6 stay at least 0.08 m above the table. Heights are from the base origin, which is the bottom face of `base_link.STL`, so the table if the base sits directly on it. With the tool floor, this keeps every link above a clear table: over 7,450 random poses that pass all the checks, the lowest point of Seeed's collision meshes was 0.017 m. It does not protect labware; that needs the whole-arm check against a deck model (survey item A1, WP1d).
@@ -230,16 +232,23 @@ Tests (Gemini): `JointState` refuses wrong shapes and types and cannot be modifi
 Load `robot_limits.csv` into a frozen dataclass, `RobotLimits`, with one named field per row and its unit in the name. Fail on a missing, blank, duplicate or unknown row: the loader checks the set of keys, not a row count, so gripper rows arrive together with the code that uses them. Also fail on a wrong unit, a nonzero tolerance, missing provenance (`source`, `verified_by`, an ISO date), a non-finite value, and values that contradict each other: a range with min not below max, a park pose outside its joint range, a non-positive cap, gain or tolerance, a temperature ladder out of order, a base keep-out not inside the reach, a park lift height outside the workspace height, and a settle tolerance not tighter than the tracking tolerance (D1-D4 in the sub-plan, 2026-12-16). Every problem is listed in one error. Record the file's SHA-256 for provenance.
 Tests (Gemini): each of those failures raises; the real file loads, and every row equals its field.
 
-**Inc 5. [Claude; tests Gemini] Safety gate** (`hivelab/safety/gate.py`; Gate 1, H2)
-- `check_target(q)`: joint ranges; tool box, reach and keep-out on the tool point only; moving-joint floor on joints 3-6; gravity feed-forward within its caps.
-- `check_waypoint(prev, next, dt_s)`: position, velocity and acceleration caps from consecutive commanded (q, dq), tool speed, and `check_target`.
-- `check_state(state, last_good_state)`: per-motor feedback age; sequence numbers (section 6); finite values; plausibility against `jump_max`; measured speed over the true time since the last good reading (frame times `read_time_s - age_s`), against the threshold from question 10; temperature levels 75 / 90 / 125 °C; motor fault flags.
+**Inc 5. [Claude; tests Gemini] Safety gate** (`hivelab/safety/gate.py`; Gate 1, H2), split on 2026-12-16 into 5a and 5b (sub-plan `foundation/05a-gate-targets-waypoints.md`, D1). Each function raises a `SafetyViolation` that lists every reason and carries its fault class; none ever clamps.
 
-Each raises a `SafetyViolation` that names its reason and its fault class; none ever clamps.
-Tests (Gemini): values just inside the limits pass and just outside raise; NaN raises; the zero pose passes `check_target` (it would fail if the keep-out were applied to joints 4-6); a pose with the tool above the floor but joint 4 below it is refused; a 0.042 rad jump is bad and a 0.020 rad step is not; one bad reading is not used and two in a row raise; after a skipped reading, speed uses the doubled interval; a sequence number that goes backwards raises.
+**Inc 5a. Targets and waypoints.**
+- `check_target(q_rad, limits)`: joint ranges; tool box, reach and keep-out on the tool point only, the radius measured from `base_link`'s z axis; moving-joint floor on the origins of joints 3-6; gravity feed-forward within its caps. Every bound inclusive, as in the 2026-12-14 limits analysis (D3).
+- `check_waypoint(q_prev_rad, dq_prev_rad_s, q_next_rad, dq_next_rad_s, dt_s, limits)`: every check of `check_target` on q_next; commanded speed, step speed |Δq|/dt and acceleration |Δdq|/dt within their caps; tool speed within `tcp,speed_max`. All reasons in one error.
+- `tool_speed_m_s(q_prev_rad, q_next_rad, dt_s)`: the chord speed of the tool point (D4), shared with Inc 6.
+- Every refusal has the fault class `REFUSED` (your decision on D2, 2026-12-16). NaN or inf is refused; a malformed call (wrong shape, bool or non-numeric values, a `dt_s` that is not a finite positive number) raises `ValueError` or `TypeError` (D5).
+
+Tests (Gemini): values just inside the limits pass and just outside raise; NaN raises; the zero pose passes `check_target` (it would fail if the keep-out were applied to joints 4-6); a pose with the tool above the floor but joint 4 below it is refused.
+
+**Inc 5b. Feedback checks** (needs the value of the `feedback,speed_max` row, question 10).
+- `check_state(state, last_good_state)`: per-motor feedback age; sequence numbers (section 6); finite values; plausibility against `jump_max`; measured speed over the true time since the last good reading (frame times `read_time_s - age_s`), against `feedback,speed_max`; temperature levels 75 / 90 / 125 °C; motor fault flags.
+
+Tests (Gemini): a 0.042 rad jump is bad and a 0.020 rad step is not; one bad reading is not used and two in a row raise; after a skipped reading, speed uses the doubled interval; a sequence number that goes backwards raises.
 
 **Inc 6. [Claude; tests Gemini] Trajectory** (`hivelab/motion/trajectory.py`)
-A min-jerk joint trajectory sampled at 50 Hz, giving commanded (q, dq). Its duration is the smallest T that satisfies both caps on every joint: peak velocity 1.875·|Δq|/T ≤ v_max and peak acceleration 5.774·|Δq|/T² ≤ a_max, and the tool-speed cap. Because the path's shape is fixed, every speed along it scales as 1/T, so the tool-speed duration is T_ref × (peak sampled tool speed at T_ref) / `tcp,speed_max`. T is rounded up to whole cycles, so the sampled waypoints never fail the gate on rounding. Δq = 0 gives an empty trajectory. Prior art for the joint formula: `rebot-phone-teleop` `trajectory()`, as a cross-check only.
+A min-jerk joint trajectory sampled at 50 Hz, giving commanded (q, dq). Its duration is the smallest T that satisfies both caps on every joint: peak velocity 1.875·|Δq|/T ≤ v_max and peak acceleration 5.774·|Δq|/T² ≤ a_max, and the tool-speed cap. Because the path's shape is fixed, every speed along it scales as 1/T, so the tool-speed duration is T_ref × (peak sampled tool speed at T_ref) / `tcp,speed_max`, with tool speed measured by the gate's own `tool_speed_m_s` (Inc 5a, D4). T is rounded up to whole cycles, so the sampled waypoints never fail the gate on rounding. Δq = 0 gives an empty trajectory. Prior art for the joint formula: `rebot-phone-teleop` `trajectory()`, as a cross-check only.
 Tests (Gemini): endpoints are exact; velocity is zero at both ends; every waypoint passes `check_waypoint`; T is minimal (one cycle shorter breaks a cap); Δq = 0 gives no waypoints.
 
 **Inc 7. [Gemini; tests Claude] Simulated arm and fault injector** (`hivelab/arm/sim.py`; Gate 1, H3)
