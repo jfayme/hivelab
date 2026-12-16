@@ -49,10 +49,23 @@ class SafetyViolation(Exception):
     """
 
     def __init__(self, reasons: Iterable[str], fault_class: FaultClass) -> None:
+        # A bare string is iterable too: "stale feedback" would become 14 one-letter
+        # reasons. So reasons must be a collection, never one string.
+        if isinstance(reasons, str | bytes):
+            raise TypeError(
+                f"reasons must be a collection of strings, got one {type(reasons).__name__}"
+            )
         reasons = tuple(reasons)
-        # A violation without a reason would stop the arm without saying why.
+
+        # A violation without a reason, or with a blank one, would stop the arm without
+        # saying why.
         if not reasons:
             raise ValueError("a SafetyViolation needs at least one reason")
+        for reason in reasons:
+            if not isinstance(reason, str):
+                raise TypeError(f"each reason must be a string, got {reason!r}")
+            if not reason.strip():
+                raise ValueError(f"each reason must say why, got {reason!r}")
         if not isinstance(fault_class, FaultClass):
             raise TypeError(f"fault_class must be a FaultClass, got {fault_class!r}")
         message = f"{fault_class.value}: {len(reasons)} broken check(s)\n"
@@ -191,8 +204,11 @@ def check_target(q_rad: np.ndarray, limits: RobotLimits) -> None:
     SafetyViolation
         Fault class ``REFUSED``, listing every broken check; also for NaN or inf.
     ValueError, TypeError
-        For a wrong shape, or bool or non-numeric angles.
+        For a wrong shape, bool or non-numeric angles, or ``limits`` that is not a
+        ``RobotLimits``.
     """
+    if not isinstance(limits, RobotLimits):
+        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
     q = _checked_joint_array("q_rad", q_rad)
     _refuse_non_finite({"q_rad": q})
     reasons = _target_reasons(q, limits)
@@ -262,9 +278,11 @@ def check_waypoint(
     SafetyViolation
         Fault class ``REFUSED``, listing every broken check; also for NaN or inf.
     ValueError, TypeError
-        For a wrong shape, bool or non-numeric values, or a ``dt_s`` that is not a
-        finite positive number.
+        For a wrong shape, bool or non-numeric values, a ``dt_s`` that is not a
+        finite positive number, or ``limits`` that is not a ``RobotLimits``.
     """
+    if not isinstance(limits, RobotLimits):
+        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
     q_prev = _checked_joint_array("q_prev_rad", q_prev_rad)
     dq_prev = _checked_joint_array("dq_prev_rad_s", dq_prev_rad_s)
     q_next = _checked_joint_array("q_next_rad", q_next_rad)
