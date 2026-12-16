@@ -215,6 +215,29 @@ class RobotLimits:
                     f"workspace_{axis}_min_m {low} is not below workspace_{axis}_max_m {high}"
                 )
 
+        # Some reach must lie outside the base keep-out, or every tool target is refused.
+        keepout, reach = self.workspace_base_keepout_radius_m, self.workspace_reach_max_m
+        if not keepout < reach:
+            problems.append(
+                f"workspace_base_keepout_radius_m {keepout} is not below "
+                f"workspace_reach_max_m {reach}"
+            )
+
+        # The park route after IK lifts the tool to park_z_clear_m; outside the workspace
+        # height, that park would be refused only when it is needed.
+        z_min, z_clear, z_max = self.workspace_z_min_m, self.park_z_clear_m, self.workspace_z_max_m
+        if not z_min <= z_clear <= z_max:
+            problems.append(f"park_z_clear_m {z_clear} is outside [{z_min}, {z_max}]")
+
+        # The end-of-move tolerance must be tighter than the error allowed while moving;
+        # otherwise the settle check would accept an arm the tracking check calls faulty.
+        settle, tracking = self.settle_joint_error_max_rad, self.tracking_joint_error_max_rad
+        if not settle < tracking:
+            problems.append(
+                f"settle_joint_error_max_rad {settle} is not below "
+                f"tracking_joint_error_max_rad {tracking}"
+            )
+
         for lower, upper in itertools.pairwise(_TEMPERATURE_LADDER):
             low, high = getattr(self, lower), getattr(self, upper)
             if not low < high:

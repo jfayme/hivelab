@@ -83,7 +83,8 @@ Decisions beyond the Inc 4 card (accepted by you on 2026-12-16, before the pre-c
   - per joint, `position_min < position_max`, and the park pose lies within that range;
   - strictly positive: joint speed, acceleration, kp, kd and gravity cap; tool speed, reach, keep-out radius, settle and tracking tolerances, grace window, feedback age and jump threshold;
   - workspace `x_min < x_max`, `y_min < y_max` and `z_min < z_max`;
-  - `temperature_resume < temperature_warn < temperature_park_and_cool < temperature_final`.
+  - `temperature_resume < temperature_warn < temperature_park_and_cool < temperature_final`;
+  - added from the pre-check's note 3, approved by you on 2026-12-16 after the build: `workspace_base_keepout_radius < workspace_reach_max` (else every tool target is refused), `workspace_z_min <= park_z_clear <= workspace_z_max` (else the park route after IK is refused when needed), and `settle_joint_error_max < tracking_joint_error_max` (else the settle check accepts an arm the tracking check calls faulty).
 
   Why at load: some typos would surface only when the value is used, at the worst moment. A park pose outside its joint range is refused only during a thermal park; kd = 0 makes `DAMP` drop the arm instead of letting it sink slowly; a temperature ladder out of order skips a stage. Rejected: leaving every value check to the gate.
 
@@ -104,7 +105,8 @@ Other decisions:
    - `sha256` equals `hashlib.sha256(path.read_bytes()).hexdigest()`; `path` is the loaded path; `LIMITS_PATH` exists.
    - The per-joint fields are (6,) float64 and read-only; fields cannot be reassigned.
    - Each of these raises `ValueError` naming its row or key: a missing row; a duplicate row; an unknown row; a blank `expected`; a non-numeric value; `nan`; `inf`; a wrong unit (`deg` for `joint1,position_max`); a nonzero tolerance; a blank `source`, `verified_by` or `date`; a date that is not ISO; an unknown stop behaviour (`brake`); a changed allowed set on the stop-behaviour row; a ragged row; a changed header.
-   - Each D4 check raises `ValueError` naming its fields: `position_min >= position_max` on one joint; a park pose outside its range; a zero `velocity_max`; a zero `mit_kd`; `workspace,x_min >= workspace,x_max`; `temperature_warn` above `temperature_park_and_cool`.
+   - Each D4 check raises `ValueError` naming its fields: `position_min >= position_max` on one joint; a park pose outside its range; a zero `velocity_max`; a zero `mit_kd`; `workspace,x_min >= workspace,x_max`; `temperature_warn` above `temperature_park_and_cool`; `workspace,base_keepout_radius` not below `workspace,reach_max`; `park,z_clear` above `workspace,z_max`; `settle,joint_error_max` not below `tracking,joint_error_max`.
+   - A direct `RobotLimits(...)` construction (pre-check note 3) refuses a per-joint field that is not (6,), stores read-only copies (changing the caller's array leaves the limits unchanged), and refuses each D4 contradiction.
    - A file with two problems reports both in one error.
    - A missing path raises `FileNotFoundError`.
 

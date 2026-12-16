@@ -1,0 +1,368 @@
+"""Unit, invariant, and known-answer tests for ``hivelab.safety.limits``."""
+
+import csv
+import dataclasses
+import hashlib
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from hivelab.arm.backend import N_JOINTS, StopBehaviour
+from hivelab.safety.limits import LIMITS_PATH, RobotLimits, load_limits
+
+_PER_JOINT_QUANTITY_TO_FIELD = {
+    "position_min": "position_min_rad",
+    "position_max": "position_max_rad",
+    "velocity_max": "velocity_max_rad_s",
+    "acceleration_max": "acceleration_max_rad_s2",
+    "mit_kp": "mit_kp_nm_per_rad",
+    "mit_kd": "mit_kd_nm_s_per_rad",
+    "gravity_ff_max": "gravity_ff_max_nm",
+}
+
+_SCALAR_KEY_TO_FIELD = {
+    ("tcp", "speed_max"): "tcp_speed_max_m_s",
+    ("workspace", "x_min"): "workspace_x_min_m",
+    ("workspace", "x_max"): "workspace_x_max_m",
+    ("workspace", "y_min"): "workspace_y_min_m",
+    ("workspace", "y_max"): "workspace_y_max_m",
+    ("workspace", "z_min"): "workspace_z_min_m",
+    ("workspace", "z_max"): "workspace_z_max_m",
+    ("workspace", "reach_max"): "workspace_reach_max_m",
+    ("workspace", "base_keepout_radius"): "workspace_base_keepout_radius_m",
+    ("workspace", "joint_z_min"): "workspace_joint_z_min_m",
+    ("park", "z_clear"): "park_z_clear_m",
+    ("settle", "joint_error_max"): "settle_joint_error_max_rad",
+    ("tracking", "joint_error_max"): "tracking_joint_error_max_rad",
+    ("tracking", "grace_s"): "tracking_grace_s",
+    ("feedback", "age_max"): "feedback_age_max_s",
+    ("feedback", "jump_max"): "feedback_jump_max_rad",
+    ("motor", "temperature_warn"): "motor_temperature_warn_c",
+    ("motor", "temperature_park_and_cool"): "motor_temperature_park_and_cool_c",
+    ("motor", "temperature_final"): "motor_temperature_final_c",
+    ("motor", "temperature_resume"): "motor_temperature_resume_c",
+}
+
+_PER_JOINT_FIELDS = (*_PER_JOINT_QUANTITY_TO_FIELD.values(), "park_pose_rad")
+
+
+def _read_real_csv_table() -> tuple[list[str], list[list[str]]]:
+    with LIMITS_PATH.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    return rows[0], rows[1:]
+
+
+def _write_csv(path: Path, header: list[str], rows: list[list[str]]) -> Path:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        writer.writerows(rows)
+    return path
+
+
+def _row_index(rows: list[list[str]], input_name: str, quantity: str) -> int:
+    for idx, row in enumerate(rows):
+        if len(row) >= 2 and row[0] == input_name and row[1] == quantity:
+            return idx
+    raise AssertionError(f"row ({input_name}, {quantity}) not found in robot_limits.csv")
+
+
+def test_real_limits_file_loads_and_matches_every_csv_row() -> None:
+    assert LIMITS_PATH.exists()
+    limits = load_limits()
+
+    raw_bytes = LIMITS_PATH.read_bytes()
+    assert limits.sha256 == hashlib.sha256(raw_bytes).hexdigest()
+    assert limits.path == LIMITS_PATH.resolve()
+
+    with LIMITS_PATH.open(newline="", encoding="utf-8") as handle:
+        csv_rows = list(csv.DictReader(handle))
+
+    assert len(csv_rows) == 69
+    for row in csv_rows:
+        key = (row["input"], row["quantity"])
+        if key == ("fault", "stop_behaviour"):
+            assert limits.fault_stop_behaviour == StopBehaviour(row["expected"])
+        elif key[0].startswith("joint") and key[1] in _PER_JOINT_QUANTITY_TO_FIELD:
+            joint_idx = int(key[0].removeprefix("joint")) - 1
+            field = _PER_JOINT_QUANTITY_TO_FIELD[key[1]]
+            assert getattr(limits, field)[joint_idx] == float(row["expected"])
+        elif key[0] == "park_pose" and key[1].startswith("joint"):
+            joint_idx = int(key[1].removeprefix("joint")) - 1
+            assert limits.park_pose_rad[joint_idx] == float(row["expected"])
+        else:
+            field = _SCALAR_KEY_TO_FIELD[key]
+            assert getattr(limits, field) == float(row["expected"])
+
+
+def test_load_limits_records_custom_path_and_sha256(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    copy_path = _write_csv(tmp_path / "limits_copy.csv", header, rows)
+
+    limits = load_limits(copy_path)
+    assert limits.path == copy_path.resolve()
+    assert limits.sha256 == hashlib.sha256(copy_path.read_bytes()).hexdigest()
+
+
+def test_missing_path_raises_file_not_found(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        load_limits(tmp_path / "does_not_exist.csv")
+
+
+def test_per_joint_arrays_are_read_only_and_dataclass_is_frozen() -> None:
+    limits = load_limits()
+
+    for field_name in _PER_JOINT_FIELDS:
+        arr = getattr(limits, field_name)
+        assert isinstance(arr, np.ndarray)
+        assert arr.shape == (N_JOINTS,)
+        assert arr.dtype == np.float64
+        assert arr.flags.writeable is False
+        with pytest.raises(ValueError):
+            arr[0] = 0.0
+
+    for field in dataclasses.fields(RobotLimits):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(limits, field.name, getattr(limits, field.name))
+
+    other = load_limits()
+    assert (limits == limits) is True
+    assert (limits == other) is False
+
+
+def test_direct_construction_copies_arrays_and_checks_shape() -> None:
+    base = load_limits()
+    kwargs = {field.name: getattr(base, field.name) for field in dataclasses.fields(RobotLimits)}
+    caller_vel = np.full(N_JOINTS, 0.3, dtype=float)
+    kwargs["velocity_max_rad_s"] = caller_vel
+
+    direct = RobotLimits(**kwargs)
+    assert caller_vel.flags.writeable is True
+    caller_vel[0] = 9.9
+    assert direct.velocity_max_rad_s[0] == 0.3
+    assert direct.velocity_max_rad_s.flags.writeable is False
+
+    kwargs["velocity_max_rad_s"] = np.full(5, 0.3, dtype=float)
+    with pytest.raises(ValueError, match="velocity_max_rad_s"):
+        RobotLimits(**kwargs)
+
+
+def test_missing_row_raises_naming_key(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    del rows[_row_index(rows, "joint3", "velocity_max")]
+    path = _write_csv(tmp_path / "missing.csv", header, rows)
+
+    with pytest.raises(ValueError, match="joint3,velocity_max"):
+        load_limits(path)
+
+
+def test_duplicate_row_raises_naming_key(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows.append(list(rows[_row_index(rows, "joint2", "mit_kp")]))
+    path = _write_csv(tmp_path / "duplicate.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"joint2,mit_kp.*duplicate"):
+        load_limits(path)
+
+
+def test_unknown_row_raises_naming_key(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows.append(["joint1", "mystery", "1.0", "0", "rad", "test", "JFA", "2026-12-16"])
+    path = _write_csv(tmp_path / "unknown.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"joint1,mystery.*unknown row"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize("bad_expected", ["", "not_a_number", "nan", "inf", "-inf"])
+def test_bad_numeric_expected_raises_naming_row(tmp_path: Path, bad_expected: str) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "tcp", "speed_max")][2] = bad_expected
+    path = _write_csv(tmp_path / "bad_value.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"tcp,speed_max"):
+        load_limits(path)
+
+
+def test_wrong_unit_raises_naming_row(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "joint1", "position_max")][4] = "deg"
+    path = _write_csv(tmp_path / "wrong_unit.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"joint1,position_max.*unit"):
+        load_limits(path)
+
+
+def test_nonzero_tolerance_raises_naming_row(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "settle", "joint_error_max")][3] = "0.001"
+    path = _write_csv(tmp_path / "nonzero_tol.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"settle,joint_error_max.*tolerance"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize(
+    ("column_idx", "column_name", "bad_cell"),
+    [
+        (5, "source", ""),
+        (5, "source", "   "),
+        (6, "verified_by", ""),
+        (7, "date", ""),
+    ],
+)
+def test_blank_provenance_raises_naming_row_and_column(
+    tmp_path: Path, column_idx: int, column_name: str, bad_cell: str
+) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", "age_max")][column_idx] = bad_cell
+    path = _write_csv(tmp_path / "blank_prov.csv", header, rows)
+
+    with pytest.raises(ValueError, match=rf"feedback,age_max.*{column_name}"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize("bad_date", ["14/12/2026", "20261214", "2026-W50-1", "2026-13-01"])
+def test_non_iso_date_raises_naming_row(tmp_path: Path, bad_date: str) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", "jump_max")][7] = bad_date
+    path = _write_csv(tmp_path / "bad_date.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"feedback,jump_max.*date"):
+        load_limits(path)
+
+
+def test_unknown_stop_behaviour_raises_naming_row(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "fault", "stop_behaviour")][2] = "brake"
+    path = _write_csv(tmp_path / "bad_stop.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"fault,stop_behaviour.*brake"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize(
+    "bad_allowed",
+    ["hold|brake|torque_off", "hold|hold|damp|torque_off", "hold|damp"],
+)
+def test_changed_stop_behaviour_allowed_set_raises_naming_row(
+    tmp_path: Path, bad_allowed: str
+) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "fault", "stop_behaviour")][4] = bad_allowed
+    path = _write_csv(tmp_path / "bad_stop_unit.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"fault,stop_behaviour.*unit"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize(
+    "ragged_row",
+    [
+        ["joint1", "extra", "1", "0", "rad", "unquoted, comma", "in source", "JFA", "2026-12-16"],
+        ["joint1", "short", "1"],
+    ],
+)
+def test_ragged_row_raises_naming_line_number(tmp_path: Path, ragged_row: list[str]) -> None:
+    header, rows = _read_real_csv_table()
+    rows.append(ragged_row)
+    expected_line = len(rows) + 1
+    path = _write_csv(tmp_path / "ragged.csv", header, rows)
+
+    with pytest.raises(ValueError, match=rf"line {expected_line}.*fields"):
+        load_limits(path)
+
+
+def test_changed_header_raises(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    bad_header = [*header[:-1], "dates"]
+    path = _write_csv(tmp_path / "bad_header.csv", bad_header, rows)
+
+    with pytest.raises(ValueError, match="header"):
+        load_limits(path)
+
+
+def test_d4_position_range_inverted_raises_naming_fields(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "joint2", "position_min")][2] = "2.9671"
+    path = _write_csv(tmp_path / "bad_range.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"joint2.*position_min_rad.*position_max_rad"):
+        load_limits(path)
+
+
+def test_d4_park_pose_outside_range_raises_naming_fields(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "park_pose", "joint2")][2] = "3.5"
+    path = _write_csv(tmp_path / "bad_park.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"joint2.*park_pose_rad"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize(
+    ("input_name", "quantity", "field_name"),
+    [
+        ("joint4", "velocity_max", "velocity_max_rad_s"),
+        ("joint5", "mit_kd", "mit_kd_nm_s_per_rad"),
+    ],
+)
+def test_d4_zero_positive_field_raises_naming_field(
+    tmp_path: Path, input_name: str, quantity: str, field_name: str
+) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, input_name, quantity)][2] = "0"
+    path = _write_csv(tmp_path / "zero_pos.csv", header, rows)
+
+    with pytest.raises(ValueError, match=field_name):
+        load_limits(path)
+
+
+def test_d4_workspace_x_inverted_raises_naming_fields(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "workspace", "x_min")][2] = "0.60"
+    path = _write_csv(tmp_path / "bad_ws.csv", header, rows)
+
+    with pytest.raises(ValueError, match=r"workspace_x_min_m.*workspace_x_max_m"):
+        load_limits(path)
+
+
+def test_d4_temperature_order_broken_raises_naming_fields(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "motor", "temperature_warn")][2] = "95"
+    path = _write_csv(tmp_path / "bad_temp.csv", header, rows)
+
+    with pytest.raises(
+        ValueError, match=r"motor_temperature_warn_c.*motor_temperature_park_and_cool_c"
+    ):
+        load_limits(path)
+
+
+def test_direct_construction_enforces_d4_contradictions() -> None:
+    base = load_limits()
+
+    bad_kd = base.mit_kd_nm_s_per_rad.copy()
+    bad_kd[4] = 0.0
+    with pytest.raises(ValueError, match="mit_kd_nm_s_per_rad"):
+        dataclasses.replace(base, mit_kd_nm_s_per_rad=bad_kd)
+
+    with pytest.raises(ValueError, match=r"workspace_x_min_m.*workspace_x_max_m"):
+        dataclasses.replace(base, workspace_x_min_m=base.workspace_x_max_m)
+
+    with pytest.raises(ValueError, match="tcp_speed_max_m_s"):
+        dataclasses.replace(base, tcp_speed_max_m_s=float("nan"))
+
+
+def test_multiple_problems_are_all_reported_in_one_error(tmp_path: Path) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "joint1", "position_max")][4] = "deg"
+    rows[_row_index(rows, "tcp", "speed_max")][5] = ""
+    path = _write_csv(tmp_path / "two_problems.csv", header, rows)
+
+    with pytest.raises(ValueError) as exc_info:
+        load_limits(path)
+    message = str(exc_info.value)
+    assert "2 problem(s)" in message
+    assert "joint1,position_max" in message
+    assert "tcp,speed_max" in message
