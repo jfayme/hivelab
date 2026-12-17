@@ -19,6 +19,7 @@ from hivelab.arm.backend import (
     JointState,
     StopBehaviour,
     checked_joint_array,
+    checked_protocol_array,
 )
 from hivelab.safety.limits import load_limits
 
@@ -382,3 +383,89 @@ def test_protocol_ranges_lie_far_above_every_safety_limit() -> None:
     assert np.all(-limits.position_min_rad < PROTOCOL_Q_MAX_RAD)
     assert np.all(limits.velocity_max_rad_s < PROTOCOL_DQ_MAX_RAD_S)
     assert np.all(limits.gravity_ff_max_nm < PROTOCOL_TAU_MAX_NM)
+
+
+# --- Step 07 follow-up (MINOR 4): the shared protocol-range check ------------------------
+
+_PROTOCOL_CASES = [
+    pytest.param(PROTOCOL_Q_MAX_RAD, "rad", id="q"),
+    pytest.param(PROTOCOL_DQ_MAX_RAD_S, "rad/s", id="dq"),
+    pytest.param(PROTOCOL_TAU_MAX_NM, "N*m", id="tau"),
+]
+
+
+@pytest.mark.parametrize(("bound", "unit"), _PROTOCOL_CASES)
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("joint_index", range(N_JOINTS))
+def test_checked_protocol_array_accepts_the_bound_and_refuses_just_beyond(
+    bound: np.ndarray, unit: str, sign: float, joint_index: int
+) -> None:
+    at_bound = np.zeros(N_JOINTS)
+    at_bound[joint_index] = sign * bound[joint_index]
+    result = checked_protocol_array("x", at_bound, bound, unit)
+    np.testing.assert_array_equal(result, at_bound)  # inclusive, never clamped
+
+    beyond = np.zeros(N_JOINTS)
+    beyond[joint_index] = sign * np.nextafter(bound[joint_index], np.inf)
+    with pytest.raises(ValueError, match=f"joint{joint_index + 1}"):
+        checked_protocol_array("x", beyond, bound, unit)
+
+
+def test_checked_protocol_array_message_names_the_value_bound_and_unit_as_plain_floats() -> None:
+    values = np.zeros(N_JOINTS)
+    values[3] = 20.0
+    with pytest.raises(ValueError) as error:
+        checked_protocol_array("tau_ff_nm", values, PROTOCOL_TAU_MAX_NM, "N*m")
+    message = str(error.value)
+    assert message == "tau_ff_nm[joint4] 20.0 N*m exceeds protocol bound 14.0 N*m"
+
+
+def test_checked_protocol_array_returns_a_writeable_float64_copy() -> None:
+    values = [0, 1, 2, 3, 4, 5]
+    result = checked_protocol_array("q_rad", values, PROTOCOL_Q_MAX_RAD, "rad")
+    assert result.dtype == np.float64
+    assert result.flags.writeable
+    original = np.arange(N_JOINTS, dtype=np.float64)
+    copy = checked_protocol_array("q_rad", original, PROTOCOL_Q_MAX_RAD, "rad")
+    copy[0] = 9.0
+    assert original[0] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("values", "error"),
+    [
+        pytest.param(np.full(N_JOINTS, np.nan), ValueError, id="nan"),
+        pytest.param(np.full(N_JOINTS, np.inf), ValueError, id="inf"),
+        pytest.param(np.zeros(5), ValueError, id="shape"),
+        pytest.param(np.zeros(N_JOINTS, dtype=bool), TypeError, id="bool"),
+        pytest.param(np.array(["0"] * N_JOINTS), TypeError, id="string"),
+    ],
+)
+def test_checked_protocol_array_refuses_malformed_values(
+    values: np.ndarray, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        checked_protocol_array("q_rad", values, PROTOCOL_Q_MAX_RAD, "rad")
+
+
+@pytest.mark.parametrize(
+    ("protocol_max", "error"),
+    [
+        pytest.param(np.zeros(N_JOINTS), ValueError, id="zero"),
+        pytest.param(-PROTOCOL_TAU_MAX_NM, ValueError, id="negative"),
+        pytest.param(np.full(N_JOINTS, np.nan), ValueError, id="nan"),
+        pytest.param(np.full(N_JOINTS, np.inf), ValueError, id="inf"),
+        pytest.param(np.ones(5), ValueError, id="shape"),
+        pytest.param(np.ones(N_JOINTS, dtype=bool), TypeError, id="bool"),
+    ],
+)
+def test_checked_protocol_array_refuses_a_bad_bound(
+    protocol_max: np.ndarray, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        checked_protocol_array("x", np.zeros(N_JOINTS), protocol_max, "N*m")
+
+
+def test_checked_protocol_array_refuses_a_unit_that_is_not_text() -> None:
+    with pytest.raises(TypeError):
+        checked_protocol_array("x", np.zeros(N_JOINTS), PROTOCOL_TAU_MAX_NM, None)

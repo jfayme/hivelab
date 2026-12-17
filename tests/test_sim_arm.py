@@ -5,11 +5,16 @@ the status-frame grid are exact. Frame k of every motor is sampled at ``t0 + k *
 arrives ``latency`` later. The reference arithmetic here is written independently of
 ``sim.py``; the expected numbers come from the sub-plan (D1-D7), the first-order lag formula
 q(t) = q_cmd + (q0 - q_cmd) * exp(-t / tau), and the motorbridge 0.6.1 ranges of section 2.
+The rules for ``enable`` (it holds the latest delivered reading, so it needs a frame from every
+motor) and ``DAMP`` (only ``TORQUE_OFF`` leaves it) are the follow-up decisions of 2026-12-17
+recorded in ``docs/plans/foundation/progress.md``. Most tests therefore enable at ``_T_ENABLE_S``,
+just after frame 0 has arrived.
 """
 
 import dataclasses
 import math
 import time
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -90,6 +95,24 @@ def _read_frame(sim: SimArm, clock: _SetClock, k: int, t0_s: float = 0.0) -> Joi
 def _between_frames(clock: _SetClock, k: int, t0_s: float = 0.0) -> None:
     """Move to just after frame k arrived and before frame k + 1 is sampled."""
     clock.t_s = _sample_time(k, t0_s) + 0.005
+
+
+# Frame 0 has just arrived from every motor, so enable() has a measured pose to hold.
+_T_ENABLE_S = _arrival_time(0) + _EPS_S
+
+
+def _ready_sim(**kwargs: object) -> tuple[SimArm, _SetClock]:
+    """Build a SimArm (default grid, t0 = 0) and move to just after frame 0 arrived."""
+    sim, clock = _make_sim(**kwargs)
+    clock.t_s = _T_ENABLE_S
+    return sim, clock
+
+
+def _enabled_sim(tau_ff_nm: np.ndarray | None = None, **kwargs: object) -> tuple[SimArm, _SetClock]:
+    """Build a SimArm and enable it at ``_T_ENABLE_S``, holding its start pose."""
+    sim, clock = _ready_sim(**kwargs)
+    sim.enable(_zeros() if tau_ff_nm is None else tau_ff_nm)
+    return sim, clock
 
 
 def _lagged_q(
@@ -375,8 +398,7 @@ def test_reading_more_often_does_not_change_the_simulation() -> None:
 
 
 def test_a_clock_that_goes_backwards_raises_and_the_sim_recovers() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     clock.t_s = 1.0
     sim.read_state()
 
@@ -401,6 +423,44 @@ def test_a_non_finite_clock_reading_raises() -> None:
     clock.t_s = math.nan
     with pytest.raises(ValueError):
         sim.read_state()
+
+
+@pytest.mark.parametrize(
+    ("bad_time_s", "error"), [(math.nan, ValueError), (0.5, RuntimeError)], ids=["nan", "backwards"]
+)
+def test_torque_off_cuts_torque_even_when_the_clock_fails(
+    bad_time_s: float, error: type[Exception]
+) -> None:
+    # Follow-up MINOR 5: a bad clock must never leave the motors on. The clock error is still
+    # raised, so the caller learns that the clock is broken.
+    sim, clock = _enabled_sim(tau_ff_nm=np.arange(1.0, 7.0))
+    sim.command_position(_Q_TARGET, _zeros(), np.arange(1.0, 7.0))
+    clock.t_s = 1.0
+    sim.read_state()
+
+    clock.t_s = bad_time_s
+    with pytest.raises(error):
+        sim.stop(StopBehaviour.TORQUE_OFF)
+    assert not sim.is_enabled
+
+    # Once the clock is good again: the arm does not move, reports no torque, and is off.
+    clock.t_s = 2.0
+    frozen = sim.true_q_rad
+    clock.t_s = 5.0
+    np.testing.assert_array_equal(sim.true_q_rad, frozen)
+    assert np.all(sim.read_state().torque_nm == 0.0)
+    with pytest.raises(RuntimeError):
+        sim.command_position(**_command_args())
+
+
+def test_torque_off_with_a_failing_clock_and_a_lost_bus_leaves_the_motors_as_they_were() -> None:
+    # With the bus lost, nothing can reach the motors, so the sim must not pretend it cut torque.
+    sim, clock = _enabled_sim()
+    sim.lose_bus()
+    clock.t_s = math.nan
+    with pytest.raises(ValueError):
+        sim.stop(StopBehaviour.TORQUE_OFF)
+    assert sim.is_enabled
 
 
 # --- Constructor checks ----------------------------------------------------------
@@ -479,8 +539,7 @@ def test_constructor_copies_the_start_pose() -> None:
 def test_reported_angle_follows_the_lag_formula_at_the_frame_sample_time() -> None:
     q_second = np.array([-0.5, 0.0, 0.7, -0.3, 0.1, 0.4])
     commands = [(0.011, _Q_TARGET), (0.153, q_second)]
-    sim, clock = _make_sim(q_rad=_Q_START)
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim(q_rad=_Q_START)  # holds _Q_START until the first command
 
     # Read once per frame, 0.5 ms after it arrived, and send each command at its own time.
     timeline = [(_arrival_time(k) + 0.0005, k) for k in range(100)]
@@ -499,8 +558,7 @@ def test_reported_angle_follows_the_lag_formula_at_the_frame_sample_time() -> No
 
 
 def test_true_angle_matches_the_formula_between_frames() -> None:
-    sim, clock = _make_sim(q_rad=_Q_START)
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim(q_rad=_Q_START)
     clock.t_s = 0.2
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
     for t_s in (0.2013, 0.25, 0.3777, 0.9, 2.0):
@@ -510,18 +568,16 @@ def test_true_angle_matches_the_formula_between_frames() -> None:
 
 
 def test_after_one_time_constant_the_error_is_one_over_e_of_the_step() -> None:
-    sim, clock = _make_sim(time_constant_s=0.2)
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim(time_constant_s=0.2)
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
-    clock.t_s = 0.2
+    clock.t_s = _T_ENABLE_S + 0.2
     np.testing.assert_allclose(
         sim.true_q_rad, _Q_TARGET * (1.0 - math.exp(-1.0)), rtol=0, atol=1e-12
     )
 
 
 def test_the_sim_converges_to_the_commanded_target_without_overshoot() -> None:
-    sim, clock = _make_sim(q_rad=_Q_START)
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim(q_rad=_Q_START)
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
     previous_error = np.abs(_Q_TARGET - _Q_START)
     for k in range(60):
@@ -538,8 +594,7 @@ def test_the_commanded_speed_and_torque_do_not_drive_the_motion() -> None:
     # D2: dq and the feed-forward are logged but do not move the simulated joints.
     results = []
     for dq_rad_s, tau_nm in ((0.0, 0.0), (10.0, 5.0)):
-        sim, clock = _make_sim()
-        sim.enable(_zeros())
+        sim, clock = _enabled_sim()
         sim.command_position(_Q_TARGET, np.full(N_JOINTS, dq_rad_s), np.full(N_JOINTS, tau_nm))
         clock.t_s = 0.123
         results.append(sim.true_q_rad)
@@ -558,11 +613,15 @@ def test_a_streamed_min_jerk_move_stays_inside_the_tracking_limit_and_settles(
 ) -> None:
     limits = load_limits()
     q_start = np.zeros(N_JOINTS)
-    q_goal = delta_rad * np.array([1.0, -0.5, 0.5, 0.25, -0.25, 0.75])
+    # Joint 2 moves up: its range starts at position_min -0.02 rad, so every goal is in range.
+    q_goal = delta_rad * np.array([1.0, 0.5, 0.5, 0.25, -0.25, 0.75])
+    assert np.all(q_goal >= limits.position_min_rad)
+    assert np.all(q_goal <= limits.position_max_rad)
     q_waypoints, dq_waypoints = min_jerk_trajectory(q_start, q_goal, limits)
 
     clock = ManualClock()
     sim = SimArm(clock=clock)
+    clock.advance(_T_ENABLE_S)  # frame 0 has arrived, so enable() has a measured pose
     sim.enable(_zeros())
 
     # The loop of Inc 8a: every cycle, read the state, compare it with the last command,
@@ -589,9 +648,9 @@ def test_a_streamed_min_jerk_move_stays_inside_the_tracking_limit_and_settles(
 # --- enable ------------------------------------------------------------------------
 
 
-def test_enable_holds_the_pose_without_waiting_for_a_frame() -> None:
-    sim, clock = _make_sim(q_rad=_Q_START)
-    sim.enable(np.arange(1.0, 7.0))  # at t0, before frame 0 has arrived
+def test_enable_holds_the_measured_pose_once_every_motor_has_reported() -> None:
+    sim, clock = _ready_sim(q_rad=_Q_START)
+    sim.enable(np.arange(1.0, 7.0))
     assert sim.is_enabled
     clock.t_s = 5.0
     np.testing.assert_allclose(sim.true_q_rad, _Q_START, rtol=0, atol=1e-15)
@@ -599,27 +658,98 @@ def test_enable_holds_the_pose_without_waiting_for_a_frame() -> None:
     log = sim.command_log
     assert len(log) == 1
     assert log[0].kind == "enable"
-    assert log[0].time_s == 0.0
+    assert log[0].time_s == _T_ENABLE_S
     np.testing.assert_array_equal(log[0].q_rad, _Q_START)
     np.testing.assert_array_equal(log[0].tau_ff_nm, np.arange(1.0, 7.0))
     assert log[0].dq_rad_s is None
     assert log[0].behaviour is None
 
 
-def test_enable_holds_the_true_pose_not_a_bad_reading() -> None:
+@pytest.mark.parametrize("t_s", [0.0, _LATENCY_S], ids=["t0", "exactly-at-arrival"])
+def test_enable_before_frame_zero_arrives_raises_and_leaves_the_motors_off(t_s: float) -> None:
+    # Follow-up MINOR 1: with no reading there is no pose to hold, as on the real arm.
+    sim, clock = _make_sim(q_rad=_Q_START)
+    clock.t_s = t_s
+    with pytest.raises(ArmBackendError):
+        sim.enable(_zeros())
+    assert not sim.is_enabled
+    assert sim.command_log == ()
+    clock.t_s = 3.0
+    np.testing.assert_array_equal(sim.true_q_rad, _Q_START)
+
+
+def test_enable_holds_the_delivered_reading_not_the_true_pose() -> None:
+    # Torque off mid-move: the true pose freezes at 0.031 s, but the newest delivered frame
+    # (frame 1) was sampled at 0.020 s. enable() must hold what it measured.
+    sim, clock = _enabled_sim()
+    sim.command_position(_Q_TARGET, _zeros(), _zeros())
+    clock.t_s = 0.031
+    sim.stop(StopBehaviour.TORQUE_OFF)
+    true_at_off = sim.true_q_rad
+    measured = _lagged_q(0.02, _zeros(), [(_T_ENABLE_S, _Q_TARGET)], _TAU_S)
+    moving = _Q_TARGET != 0.0  # joint 6 has target 0, so it never moves
+    assert np.all(np.abs(true_at_off - measured)[moving] > 1e-3)  # the two really differ
+
+    sim.enable(_zeros())
+    np.testing.assert_allclose(sim.command_log[-1].q_rad, measured, rtol=0, atol=1e-12)
+    clock.t_s = 3.0  # the arm settles on the measured pose
+    np.testing.assert_allclose(sim.true_q_rad, measured, rtol=0, atol=1e-12)
+
+
+def test_enable_holds_a_finite_glitch_as_measured() -> None:
+    # The backend does not judge readings: a finite bad reading is held as measured. Catching it
+    # is the caller's job (the 3-sample startup consensus of Inc 8b), which this documents.
     sim, clock = _make_sim(q_rad=_Q_START)
     sim.inject_implausible(1, 0.5, count=5)
     glitch = _read_frame(sim, clock, 0)
     assert glitch.q_rad[0] == pytest.approx(_Q_START[0] + 0.5)
 
     sim.enable(_zeros())
-    clock.t_s = 3.0
-    np.testing.assert_allclose(sim.true_q_rad, _Q_START, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(sim.command_log[-1].q_rad, glitch.q_rad, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        pytest.param(lambda sim: sim.inject_implausible(3, math.nan), id="nan-reading"),
+        pytest.param(lambda sim: sim.inject_implausible(3, math.inf), id="inf-reading"),
+        pytest.param(lambda sim: sim.inject_implausible(3, -math.inf), id="minus-inf-reading"),
+        pytest.param(
+            lambda sim: sim.inject_implausible(3, float(np.nextafter(_Q_MAX_RAD, np.inf))),
+            id="reading-beyond-4-pi",
+        ),
+        pytest.param(lambda sim: sim.set_feedback_paused(3, True), id="motor-never-reported"),
+    ],
+)
+def test_enable_refuses_without_a_valid_reading_from_every_motor(
+    setup: Callable[[SimArm], None],
+) -> None:
+    sim, clock = _make_sim()
+    setup(sim)  # at t0, so it reaches frame 0 of motor 3
+    sim.refuse_next_enable()  # armed, and must still be armed after this refusal
+    clock.t_s = _T_ENABLE_S
+    with pytest.raises(ArmBackendError, match="joint3"):
+        sim.enable(_zeros())
+    assert not sim.is_enabled
+    assert sim.command_log == ()
+
+    # Once motor 3 sends a valid frame, the pending refusal fires once, then enable works.
+    sim.set_feedback_paused(3, False)
+    clock.t_s = _arrival_time(1) + _EPS_S
+    with pytest.raises(ArmBackendError, match="refused"):
+        sim.enable(_zeros())
+    sim.enable(_zeros())
+    assert sim.is_enabled
+
+
+def test_enable_accepts_a_reading_exactly_at_the_protocol_bound() -> None:
+    sim, _ = _ready_sim(q_rad=np.full(N_JOINTS, -_Q_MAX_RAD))
+    sim.enable(_zeros())
+    np.testing.assert_array_equal(sim.command_log[-1].q_rad, np.full(N_JOINTS, -_Q_MAX_RAD))
 
 
 def test_enable_twice_raises_runtime_error_and_logs_nothing_more() -> None:
-    sim, _ = _make_sim()
-    sim.enable(_zeros())
+    sim, _ = _enabled_sim()
     with pytest.raises(RuntimeError):
         sim.enable(_zeros())
     assert len(sim.command_log) == 1
@@ -630,7 +760,7 @@ def test_enable_twice_raises_runtime_error_and_logs_nothing_more() -> None:
 def test_enable_refuses_bad_arguments_and_leaves_the_motors_off(
     bad_tau: np.ndarray, error: type[Exception]
 ) -> None:
-    sim, _ = _make_sim()
+    sim, _ = _ready_sim()
     with pytest.raises(error):
         sim.enable(bad_tau)
     assert not sim.is_enabled
@@ -645,7 +775,7 @@ def test_enable_accepts_the_torque_bound_and_refuses_just_beyond(
     joint_index: int, sign: float
 ) -> None:
     bound = _TAU_MAX_NM[joint_index]
-    sim, _ = _make_sim()
+    sim, _ = _ready_sim()
 
     beyond = _zeros()
     beyond[joint_index] = sign * float(np.nextafter(bound, np.inf))
@@ -663,7 +793,7 @@ def test_enable_accepts_the_torque_bound_and_refuses_just_beyond(
 def test_enable_torque_bound_differs_between_the_two_motor_types() -> None:
     # 20 N*m is inside the RS06 range (joints 1-3) and outside the RS00 range (joints 4-6).
     for joint_index in range(N_JOINTS):
-        sim, _ = _make_sim()
+        sim, _ = _ready_sim()
         tau = _zeros()
         tau[joint_index] = 20.0
         if joint_index < 3:
@@ -675,7 +805,7 @@ def test_enable_torque_bound_differs_between_the_two_motor_types() -> None:
 
 
 def test_enable_copies_the_torque_argument() -> None:
-    sim, _ = _make_sim()
+    sim, _ = _ready_sim()
     tau = np.arange(1.0, 7.0)
     sim.enable(tau)
     tau[:] = 0.0
@@ -702,8 +832,7 @@ def test_command_position_before_enable_raises_runtime_error() -> None:
 def test_command_position_refuses_bad_arguments(
     name: str, bad_array: np.ndarray, error: type[Exception]
 ) -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
 
     args = _command_args()
@@ -724,8 +853,7 @@ def test_command_position_accepts_the_protocol_bound_and_refuses_just_beyond(
     name: str, joint_index: int, sign: float
 ) -> None:
     bound = _PROTOCOL_MAX[name][joint_index]
-    sim, _ = _make_sim()
-    sim.enable(_zeros())
+    sim, _ = _enabled_sim()
 
     args = _command_args()
     args[name][joint_index] = sign * bound
@@ -740,8 +868,7 @@ def test_command_position_accepts_the_protocol_bound_and_refuses_just_beyond(
 
 
 def test_command_speed_and_torque_bounds_differ_between_the_two_motor_types() -> None:
-    sim, _ = _make_sim()
-    sim.enable(_zeros())
+    sim, _ = _enabled_sim()
 
     # 50 rad/s and 36 N*m: the RS06 bound on joint 1, too much for the RS00 on joint 4.
     for name, value in (("dq_rad_s", 50.0), ("tau_ff_nm", 36.0)):
@@ -769,8 +896,7 @@ def test_command_position_checks_arguments_before_the_enabled_state() -> None:
 
 
 def test_command_position_logs_a_read_only_copy_with_the_clock_time() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     clock.t_s = 0.337
     q, dq, tau = _Q_TARGET.copy(), np.full(N_JOINTS, 0.1), np.arange(1.0, 7.0)
     sim.command_position(q, dq, tau)
@@ -816,7 +942,7 @@ def test_hold_and_damp_raise_runtime_error_when_the_motors_are_off(
 
 
 def test_hold_right_after_enable_holds_the_enable_pose_and_feed_forward() -> None:
-    sim, clock = _make_sim(q_rad=_Q_START)
+    sim, clock = _ready_sim(q_rad=_Q_START)
     tau = np.arange(1.0, 7.0)
     sim.enable(tau)
     clock.t_s = 0.3
@@ -833,8 +959,7 @@ def test_hold_right_after_enable_holds_the_enable_pose_and_feed_forward() -> Non
 
 
 def test_hold_keeps_the_last_commanded_target_and_feed_forward() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     tau = np.array([5.0, 4.0, 3.0, 2.0, 1.0, 0.5])
     sim.command_position(_Q_TARGET, np.full(N_JOINTS, 0.3), tau)
     clock.t_s = 0.1  # still moving
@@ -852,8 +977,7 @@ def test_hold_keeps_the_last_commanded_target_and_feed_forward() -> None:
 
 
 def test_damp_keeps_the_motors_enabled_clears_the_torque_and_freezes_the_pose() -> None:
-    sim, clock = _make_sim()
-    sim.enable(np.arange(1.0, 7.0))
+    sim, clock = _enabled_sim(tau_ff_nm=np.arange(1.0, 7.0))
     sim.command_position(_Q_TARGET, _zeros(), np.arange(1.0, 7.0))
     clock.t_s = 0.1
     sim.stop(StopBehaviour.DAMP)
@@ -872,26 +996,74 @@ def test_damp_keeps_the_motors_enabled_clears_the_torque_and_freezes_the_pose() 
     assert np.all(sim.read_state().torque_nm == 0.0)
 
 
-def test_hold_after_damp_holds_the_frozen_pose_with_zero_feed_forward() -> None:
-    sim, clock = _make_sim()
-    sim.enable(np.arange(1.0, 7.0))
+def _damped_sim() -> tuple[SimArm, _SetClock, np.ndarray]:
+    """An arm sent toward _Q_TARGET, put in DAMP at 0.1 s; returns the frozen true pose too."""
+    sim, clock = _enabled_sim(tau_ff_nm=np.arange(1.0, 7.0))
     sim.command_position(_Q_TARGET, _zeros(), np.arange(1.0, 7.0))
     clock.t_s = 0.1
     sim.stop(StopBehaviour.DAMP)
-    frozen = sim.true_q_rad
-    clock.t_s = 0.4
-    sim.stop(StopBehaviour.HOLD)
+    return sim, clock, sim.true_q_rad
 
-    entry = sim.command_log[-1]
-    np.testing.assert_allclose(entry.q_rad, frozen, rtol=0, atol=1e-15)
-    np.testing.assert_array_equal(entry.tau_ff_nm, np.zeros(N_JOINTS))
-    clock.t_s = 5.0  # it does not jump back to the old target
+
+@pytest.mark.parametrize(
+    "leave_damp",
+    [
+        pytest.param(lambda sim: sim.stop(StopBehaviour.HOLD), id="hold"),
+        pytest.param(lambda sim: sim.command_position(**_command_args()), id="command"),
+        pytest.param(lambda sim: sim.enable(_zeros()), id="enable"),
+    ],
+)
+def test_only_torque_off_leaves_damp(leave_damp: Callable[[SimArm], None]) -> None:
+    # Follow-up MAJOR: neither snapping back to the old target nor holding a pose built from
+    # live feedback is allowed, so HOLD, a command and enable are all refused while damped.
+    sim, clock, frozen = _damped_sim()
+    n_logged = len(sim.command_log)
+    clock.t_s = 0.4
+    with pytest.raises(RuntimeError):
+        leave_damp(sim)
+    assert len(sim.command_log) == n_logged
+    assert sim.is_enabled
+
+    # Still damped: it does not move toward any target and reports no torque.
+    clock.t_s = 5.0
+    np.testing.assert_array_equal(sim.true_q_rad, frozen)
+    assert np.all(sim.read_state().torque_nm == 0.0)
+
+
+def test_damp_again_while_damped_changes_nothing() -> None:
+    sim, clock, frozen = _damped_sim()
+    clock.t_s = 0.4
+    sim.stop(StopBehaviour.DAMP)  # accepted, so logged like every accepted call
+    assert [c.behaviour for c in sim.command_log[-2:]] == [StopBehaviour.DAMP] * 2
+    assert sim.is_enabled
+    clock.t_s = 5.0
+    np.testing.assert_array_equal(sim.true_q_rad, frozen)
+    with pytest.raises(RuntimeError):  # still damped
+        sim.stop(StopBehaviour.HOLD)
+
+
+def test_torque_off_leaves_damp_and_the_arm_can_be_enabled_again() -> None:
+    sim, clock, frozen = _damped_sim()
+    clock.t_s = 0.4
+    sim.stop(StopBehaviour.TORQUE_OFF)
+    assert not sim.is_enabled
+
+    # The new enable holds the measured (frozen) pose, not the target from before DAMP.
+    clock.t_s = 0.5
+    sim.enable(_zeros())
+    np.testing.assert_array_equal(sim.command_log[-1].q_rad, frozen)
+    clock.t_s = 3.0
     np.testing.assert_allclose(sim.true_q_rad, frozen, rtol=0, atol=1e-15)
+
+    # And it is no longer damped: HOLD and commands work again.
+    sim.stop(StopBehaviour.HOLD)
+    sim.command_position(_Q_START, _zeros(), _zeros())
+    clock.t_s = 6.0
+    np.testing.assert_allclose(sim.true_q_rad, _Q_START, rtol=0, atol=1e-9)
 
 
 def test_torque_off_switches_the_motors_off_and_freezes_the_pose() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     sim.command_position(_Q_TARGET, _zeros(), np.arange(1.0, 7.0))
     clock.t_s = 0.1
     sim.stop(StopBehaviour.TORQUE_OFF)
@@ -922,8 +1094,7 @@ def test_torque_off_is_allowed_when_the_motors_are_already_off_and_twice_in_a_ro
 
 
 def test_the_motors_can_be_enabled_again_after_torque_off_without_a_jump() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
     clock.t_s = 0.1
     sim.stop(StopBehaviour.TORQUE_OFF)
@@ -956,16 +1127,20 @@ def test_reported_torque_follows_the_feed_forward_and_the_motor_state() -> None:
     assert np.all(_read_frame(sim, clock, 3).torque_nm == 0.0)
 
     _between_frames(clock, 3)
-    sim.stop(StopBehaviour.HOLD)  # after DAMP the feed-forward is zero
+    sim.stop(StopBehaviour.TORQUE_OFF)  # the only way out of DAMP
     assert np.all(_read_frame(sim, clock, 4).torque_nm == 0.0)
 
     _between_frames(clock, 4)
-    sim.command_position(_zeros(), _zeros(), tau_command)
-    np.testing.assert_array_equal(_read_frame(sim, clock, 5).torque_nm, tau_command)
+    sim.enable(tau_enable)
+    np.testing.assert_array_equal(_read_frame(sim, clock, 5).torque_nm, tau_enable)
 
     _between_frames(clock, 5)
+    sim.command_position(_zeros(), _zeros(), tau_command)
+    np.testing.assert_array_equal(_read_frame(sim, clock, 6).torque_nm, tau_command)
+
+    _between_frames(clock, 6)
     sim.stop(StopBehaviour.TORQUE_OFF)
-    assert np.all(_read_frame(sim, clock, 6).torque_nm == 0.0)
+    assert np.all(_read_frame(sim, clock, 7).torque_nm == 0.0)
 
 
 def test_command_log_is_an_immutable_record_of_accepted_calls() -> None:
@@ -1003,7 +1178,7 @@ def test_true_q_rad_is_a_read_only_copy() -> None:
 
 
 def test_refuse_next_enable_raises_once_and_leaves_no_motor_enabled() -> None:
-    sim, clock = _make_sim()
+    sim, clock = _ready_sim()
     sim.refuse_next_enable()
     with pytest.raises(ArmBackendError):
         sim.enable(_zeros())
@@ -1020,8 +1195,7 @@ def test_refuse_next_enable_raises_once_and_leaves_no_motor_enabled() -> None:
 
 
 def test_refuse_next_enable_does_not_hide_caller_errors() -> None:
-    sim, _ = _make_sim()
-    sim.enable(_zeros())
+    sim, _ = _enabled_sim()
     sim.refuse_next_enable()
     with pytest.raises(RuntimeError):  # already enabled: a caller error comes first
         sim.enable(_zeros())
@@ -1033,8 +1207,7 @@ def test_refuse_next_enable_does_not_hide_caller_errors() -> None:
 
 
 def test_lose_bus_on_an_enabled_arm_fails_every_call_but_the_arm_keeps_its_last_command() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
     n_logged = len(sim.command_log)
     sim.lose_bus()
@@ -1082,8 +1255,7 @@ def test_lose_bus_keeps_the_order_of_checks() -> None:
     with pytest.raises(ValueError):
         sim.enable(np.full(N_JOINTS, np.nan))
 
-    sim2, _ = _make_sim()
-    sim2.enable(_zeros())
+    sim2, _ = _enabled_sim()
     sim2.lose_bus()
     bad = _command_args()
     bad["tau_ff_nm"] = np.full(N_JOINTS, np.inf)
@@ -1091,6 +1263,20 @@ def test_lose_bus_keeps_the_order_of_checks() -> None:
         sim2.command_position(**bad)
     with pytest.raises(RuntimeError):
         sim2.enable(_zeros())  # already enabled
+
+    # Damped, then the bus is lost: leaving DAMP the wrong way is still a caller error.
+    sim3, _, _ = _damped_sim()
+    sim3.lose_bus()
+    with pytest.raises(ValueError):
+        sim3.command_position(**bad)
+    with pytest.raises(RuntimeError):
+        sim3.command_position(**_command_args())
+    with pytest.raises(RuntimeError):
+        sim3.stop(StopBehaviour.HOLD)
+    with pytest.raises(ArmBackendError):
+        sim3.stop(StopBehaviour.DAMP)
+    with pytest.raises(ArmBackendError):
+        sim3.stop(StopBehaviour.TORQUE_OFF)
 
 
 # --- Injected faults ---------------------------------------------------------------------------
@@ -1226,6 +1412,21 @@ def test_a_reader_that_skips_a_frame_can_miss_an_implausible_reading() -> None:
     assert _read_frame(sim, clock, 8).q_rad[4] == pytest.approx(_Q_START[4])  # and it is gone
 
 
+def test_a_reader_that_skips_part_of_a_glitch_sees_only_its_remaining_frames() -> None:
+    # Follow-up MINOR 3: five bad frames (1-5); frames 1 and 2 are never read, so a reader
+    # that starts at frame 3 sees three bad frames, then frame 6 is clean.
+    sim, clock = _make_sim(q_rad=_Q_START)
+    _read_frame(sim, clock, 0)
+    _between_frames(clock, 0)
+    sim.inject_implausible(5, 0.1, count=5)
+    errors = []
+    for k in (3, 4, 5, 6):
+        state = _read_frame(sim, clock, k)
+        assert np.all(state.seq == k)
+        errors.append(float(state.q_rad[4] - _Q_START[4]))
+    np.testing.assert_allclose(errors, [0.1, 0.1, 0.1, 0.0], rtol=0, atol=1e-15)
+
+
 def test_a_second_injection_queues_after_the_first() -> None:
     sim, clock = _make_sim(q_rad=_Q_START)
     _between_frames(clock, 0)
@@ -1268,6 +1469,7 @@ def test_set_fault_flags_refuses_bad_flags(flags: object, error: type[Exception]
 def test_a_jammed_joint_stays_still_while_the_others_move() -> None:
     sim, clock = _make_sim(q_rad=_Q_START)
     sim.set_jammed(2, True)
+    clock.t_s = _T_ENABLE_S
     sim.enable(_zeros())
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
     clock.t_s = 3.0
@@ -1280,10 +1482,9 @@ def test_a_jammed_joint_stays_still_while_the_others_move() -> None:
 
 
 def test_a_joint_jammed_during_a_move_stops_at_once_and_resumes_when_released() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
-    clock.t_s = 0.07
+    clock.t_s = _T_ENABLE_S + 0.07
     sim.set_jammed(1, True)
     stuck = sim.true_q_rad[0]
     assert stuck == pytest.approx(_Q_TARGET[0] * (1.0 - math.exp(-0.07 / _TAU_S)), abs=1e-12)
@@ -1320,8 +1521,7 @@ def test_a_paused_motor_has_a_stalled_sequence_and_a_growing_age() -> None:
 
 
 def test_a_paused_motor_keeps_reporting_its_stale_angle() -> None:
-    sim, clock = _make_sim()
-    sim.enable(_zeros())
+    sim, clock = _enabled_sim()
     sim.command_position(_Q_TARGET, _zeros(), _zeros())
     state = _read_frame(sim, clock, 3)
     stale_q = state.q_rad[0]
