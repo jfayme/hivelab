@@ -3,12 +3,12 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-17
 - **Overall progress:** 9 / 17 increments complete (53%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 5b `DONE` 2026-12-17 (Round 2 decisions `76c0b64`, Step 4 build + CSV `da61232`, Gemini tests `870ff48`); both sci-reviews SAFE TO MERGE, review follow-up `5b72fe4` and follow-up tests `af36f40` done, awaiting your phase 8 diff review. Inc 7′ `DONE` 2026-12-17 (`9e8a736`, tests `5da8d3e`); its sci-review SAFE TO MERGE, wording follow-up done, awaiting your phase 8 diff review. Inc 7 `DONE` and its sci-review re-run SAFE TO MERGE (`8ea3661`, awaiting your phase 8 diff review). Inc 6 `DONE` and its sci-review SAFE TO MERGE. Inc 5c waits for the `feedback,speed_max` value.
+- **Current focus:** Inc 5b `DONE` 2026-12-17 (Round 2 decisions `76c0b64`, Step 4 build + CSV `da61232`, Gemini tests `870ff48`); both sci-reviews SAFE TO MERGE, review follow-up `5b72fe4` and follow-up tests `af36f40` done, awaiting your phase 8 diff review. Inc 7′ `DONE` 2026-12-17 (`9e8a736`, tests `5da8d3e`); its sci-review SAFE TO MERGE, wording follow-up done, awaiting your phase 8 diff review. Inc 7 `DONE` and its sci-review re-run SAFE TO MERGE (`8ea3661`, awaiting your phase 8 diff review). Inc 6 `DONE` and its sci-review SAFE TO MERGE. Inc 5c and Inc 8a `PLANNED` 2026-12-17 (sub-plans written, awaiting Gemini's pre-checks and your approval); build order 5c, then 8a Part A, then 8a Part B.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
-- **Open before Inc 5c:** the value of the new `feedback,speed_max` row (question 10, measured-speed threshold: you chose option (b), a separate row, on 2026-12-16, and will add its value to `robot_limits.csv` before 5c). Needed by the speed watch only; 5a and 5b do not need it. (`feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`.)
-- **Open before Inc 8a:** the numeric value of the new `settle,timeout_s` row (question 11: you chose option (a), a separate provisional CSV row re-checked in Inc 13, on 2026-12-17; numeric value in seconds left blank to confirm before Inc 8a, Claude recommends ~2.0 s), plus the disk-space margin above planned duration and writer lag threshold for D12 (Round 2 `76c0b64` decided: D7a Option (a), D11 Option A SQLite, D12 fail-closed `STOP_AND_ALERT` + ≥ 5 GB free disk floor before `enable()`).
+- **Inc 5c:** you set `feedback,speed_max` = 0.5 rad/s on 2026-12-17 (provisional, locked at Inc 13; evidence `notebooks/speed-max-2026-12-17/`). The row goes into `robot_limits.csv` in the 5c build commit (step 3 of the sub-plan gives the line), because the loader refuses a row it does not know. Open: approval of D1-D5 after Gemini's pre-check.
+- **Open before Inc 8a:** the values of two new rows, both added in your Part A commit: `settle,timeout_s` (question 11, option (a) chosen 2026-12-17; Claude recommends 2.0 s) and `runlog,writer_lag_max` (D12; Claude recommends 2.0 s). Also for your decision in the 8a sub-plan: D6, confirming that a failed per-cycle re-check is `STOP_AND_ALERT`; D7, moving the replay to 8b; D8, a 5 GB free-disk floor without a margin for duration (row added with 8b). Round 2 `76c0b64` decided D7a Option (a), D11 Option A SQLite, and D12 fail-closed `STOP_AND_ALERT` with a free-disk floor of at least 5 GB before `enable()`.
 
 ## Gate Status
 
@@ -30,11 +30,11 @@
 | 4 | Limits loader | 1 · offline | Claude / Gemini | DONE | [04-limits-loader.md](./04-limits-loader.md) | `7e91db1`, `d6b93e9`, `0094603` | `pytest tests/test_limits.py`: 41 passed; fast suite: 178 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 5a | Safety gate: targets and waypoints | 1 · offline | Claude / Gemini | DONE | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | `bc70f78` (`REFUSED`), `6ff57a5`, `d916699`, `40f42ac` | `pytest tests/test_gate.py`: 50 passed; fast suite: 231 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 5b | Safety gate: feedback checks (`check_state`, startup consensus) | 1 · offline | Claude / Gemini (CSV: you) | DONE | [05b-check-state.md](./05b-check-state.md) | `da61232`, `870ff48`, `5b72fe4`, `af36f40` | `pytest tests/test_feedback.py tests/test_limits.py`: 120 passed (50 feedback, 70 limits); fast suite: 753 passed, 2 skipped; `ruff` + pre-commit clean |
-| 5c | Safety gate: measured-speed watch | 1 · offline | Claude / Gemini | PENDING (needs the `feedback,speed_max` value) | — | — | — |
+| 5c | Safety gate: measured-speed watch | 1 · offline | Claude / Gemini (CSV: you) | PLANNED | [05c-speed-watch.md](./05c-speed-watch.md) | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | DONE | [06-trajectory.md](./06-trajectory.md) | `042f333`, `dddc671` | `pytest tests/test_trajectory.py`: 29 passed; fast suite: 260 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | DONE (re-review SAFE TO MERGE) | [07-sim-arm.md](./07-sim-arm.md) | `1befe97`, `b380fd1`, `0245494`, `7053256` | `pytest tests/test_sim_arm.py tests/test_backend_contract.py`: 481 passed, 1 skipped; fast suite: 657 passed, 2 skipped; `ruff` + pre-commit clean |
 | 7′ | Name the limits by space & centralize constants | 1 · offline | Gemini / Claude (CSV: you) | DONE | [07p-limit-space-names.md](./07p-limit-space-names.md) | `9e8a736`, `5da8d3e` | fast suite: 677 passed, 2 skipped; `ruff` + pre-commit clean |
-| 8a | `move_joints` command | 1 · offline | Claude / Gemini | PENDING | — | — | — |
+| 8a | `move_joints` command and run log (Parts A and B) | 1 · offline | Claude / Gemini (CSV: you) | PLANNED | [08a-move-joints.md](./08a-move-joints.md) | — | — |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 9 | `hivelab mirror` | 1 · offline | Gemini / Claude | PENDING | — | — | — |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
@@ -324,3 +324,27 @@
 - **Follow-up tests (Gemini, 2026-12-17, `af36f40`, sub-plan step 6):** added all 7 follow-up checks in `tests/test_feedback.py` using `load_limits()`: (1) negative sequence numbers (`-3, -2, -1` with fresh ages/finite values → `STOP_AND_ALERT` + `"is negative"` + `"sent 0 distinct frame(s)"`; `-1, 0, 1` → `"sent 2 distinct frame(s)"`; never-reported test checks `"sent 0 distinct frame(s)"`); (2) repeats checked in `start_feedback` (NaN torque repeat → `STOP_AND_ALERT`, `motor_temperature_final_c` repeat → `BACKSTOP`); (3) empty `""` and `b""` raise `TypeError`; (4) span vs per-step check (`0, 0.6x, 1.2x jump_max` → `STOP_AND_ALERT` naming `feedback_jump_max_rad`); (5) startup warnings from latest reading only (`75 °C` on reading 1 → `()`, on reading 3 → 1 warning); (6) repeated `seq` in `check_state` ignores angles beyond `jump_max` without altering `last_seq`, `bad_in_a_row`, or `bad_total`; (7) `-1e308` to `1e308` rad jump passes under `warnings.simplefilter("error")` with 0 Python warnings.
 - **Verification (follow-up tests):** `pytest tests/test_feedback.py tests/test_limits.py -q`: `120 passed, 1 warning` (50 feedback, 70 limits); `pytest -q -m "not slow and not hardware"`: `753 passed, 2 skipped, 2 warnings`; `ruff check .`: `All checks passed!`; `ruff format --check .`: `65 files already formatted`; `pre-commit` on `tests/test_feedback.py`: passed; controlled in-memory mutation check on `feedback.py`: 18 of 18 targeted mutations caught (control 50/50 passed).
 - **Remaining in this step:** your phase 8 diff review, including `5b72fe4`, `af36f40`, and `foundation.md` section 6 (`5b72fe4`).
+
+### Inc 5c — Safety gate, measured-speed watch (`PLANNED` · 2026-12-17)
+- **Sub-plan:** [05c-speed-watch.md](./05c-speed-watch.md)
+- **Value:** `feedback,speed_max` = 0.5 rad/s, your decision of 2026-12-17: provisional, locked at Inc 13. The evidence is in `notebooks/speed-max-2026-12-17/` (script and README; it reproduces byte-identical output).
+  - Simulated correct moves read at most 0.454 rad/s, with the 16-bit decode and an assumed 1 ms of frame-time jitter.
+  - At 0.5 rad/s, the worst tool shift before a fall is stopped is 82 mm, against 132 mm with no speed watch.
+  - Correction to Claude's earlier table: it assumed the first overspeed frame stops the arm. Under D3, an overspeed frame is a bad frame, and the second in a row stops the arm. At 0.5 rad/s that changes the worst shift by at most 1 mm (82 mm as modelled, 81 mm with falls 4× slower).
+- **For your approval after the pre-check:**
+  - D1: one row, strictly above every joint speed cap;
+  - D2: speed over the true frame times since the last good frame, inclusive;
+  - D3: an overspeed frame is a bad frame (Claude's recommendation; alternative, stop at once);
+  - D4: a frame not later than the last good one is `STOP_AND_ALERT`;
+  - D5: `start_feedback` unchanged.
+- **Build note:** the row cannot be committed before the build. The loader refuses a row it does not know, and `tests/test_limits.py` counts 71 rows. Step 3 gives the line for your commit, which also adds the CSV's missing trailing newline (5b sci-review MINOR 5).
+
+### Inc 8a — `move_joints` command and run log (`PLANNED` · 2026-12-17)
+- **Sub-plan:** [08a-move-joints.md](./08a-move-joints.md). It covers R4 (`settle,timeout_s`), R7 (D11, the SQLite run log), R8 (D12, the recorder failure) and the five Inc 8a notes in the Inc 5b entry above.
+- **Two builds:** Part A is the run log (`runlog.py`, the two new rows, `RUNLOG_COMMIT_PERIOD_S`); Part B is `move_joints` (`commands.py`). Each is about 270-290 lines with docstrings, about twice a session, and each is followed by Gemini's tests. Prerequisite: 5c `DONE`.
+- **Values you still need to give, for your Part A commit:** `settle,timeout_s` (Claude recommends 2.0 s) and `runlog,writer_lag_max` (Claude recommends 2.0 s).
+- **For your decision:**
+  - D6: confirm that a failed per-cycle re-check is `STOP_AND_ALERT` (the card's proposal);
+  - D7: the replay moves from 8a to 8b, where the startup readings it starts from are collected;
+  - D8: a 5 GB free-disk floor without a margin for duration, as a row added with 8b.
+- **Found while planning:** SQLite stores NaN as NULL, and a motor that has never reported reads NaN. D1 reads NULL back as NaN, and a test checks the round trip.

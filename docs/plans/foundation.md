@@ -39,6 +39,8 @@ Gemini brief: skipped; this plan came straight out of the set-up session. Gemini
 
     **Your decision (2026-12-16):** (b), a separate `feedback,speed_max` row. You add its value to `robot_limits.csv` before Inc 5c; until then only its value is open.
 
+    **Your value (2026-12-17):** 0.5 rad/s, provisional, locked at Inc 13 from the measured speed of correct powered moves. Evidence (`notebooks/speed-max-2026-12-17/README.md`): simulated correct moves read at most 0.454 rad/s with the 16-bit decode and an assumed 1 ms of frame-time jitter. Below 0.6 rad/s the worst tool shift before a fall is stopped hardly changes (73-83 mm against 132 mm with no speed watch), because the tracking check catches slow falls. The row lands in the Inc 5c build commit (sub-plan `foundation/05c-speed-watch.md`), since the loader refuses a row it does not know.
+
 **Open, needed before Inc 8a (new 2026-12-17).**
 
 11. **Settle timeout.** After the last waypoint, `move_joints` keeps sending q_goal and waits until every joint reads within `settle,joint_error_max` (0.01 rad). If that has not happened by a timeout, it holds and raises `STOP_AND_ALERT`. No row sets that timeout. What we know (Claude, 2026-12-17; scripts not kept, rerun on request):
