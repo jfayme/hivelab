@@ -157,3 +157,11 @@ Gemini: build one Lavish page from this whole sub-plan so that you, the human, c
    - Question 11 of `../foundation.md` section 1, the settle timeout for Inc 8a, which you asked to decide on this page. Show its context (the simulator result, the hardware estimate and its limits, the cost of a value that is too short or too long) and its options.
 
 Plain language, with technical terms kept and explained. Write your decisions into "Review notes" at the end of this file, numbered R1, R2, ..., each with its round and date.
+
+## Review notes
+
+- **R1 (Round 1, 2026-12-17 — D6):** Approved as written: trigger at ≥ 75 / 90 / 125 °C on 1 good frame; revisit if Gate 3 or Inc 13 logs show spurious hot readings.
+- **R2 (Round 1, 2026-12-17 — D8):** Approved as written: `parking=False` default (fail-closed); `parking=True` downgrades 90 °C to a warning during safe-park while 125 °C and all feedback faults still raise.
+- **R3 (Round 1, 2026-12-17 — D10):** Approved CSV rows with the proposed names: `feedback,bad_in_a_row_max = 1` and `feedback,startup_readings_min = 3` (unit `count`) added by you to `tests/known_answers/robot_limits.csv` in the atomic Step 4 commit.
+- **R4 (Round 1, 2026-12-17 — Question 11, settle timeout for Inc 8a):** Option (a) chosen — add new provisional CSV row `settle,timeout_s` (raises `STOP_AND_ALERT` if not settled; re-checked in Inc 13). Numeric value in seconds was left blank on the form (not invented here; human to confirm the value, e.g. Claude's recommended ~2.0 s, before Inc 8a).
+- **R5 (Round 1, 2026-12-17 — Approval):** Approved D1–D10 and all four `sci-review` pre-check minor notes (`b74634c`); ready for Claude to build Step 5b and stop before committing (Step 4).
