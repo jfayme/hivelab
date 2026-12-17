@@ -1,0 +1,481 @@
+"""Commands that move the arm. ``move_joints`` is the first code that sends motion.
+
+Sub-plan 08a, Part B (D4-D6). A move goes from the target the motors hold to a goal:
+
+1. Judge a fresh reading, as every cycle below does (without a waypoint).
+2. Refuse a goal that breaks a limit (``check_target``).
+3. Plan from the held target (``min_jerk_trajectory``), never from the measured pose:
+   the first command would otherwise jump the motors' target by the gap between the two.
+4. Refuse the move if any waypoint breaks a limit (``check_waypoint``).
+5. Stream one waypoint per 50 Hz cycle.
+6. Keep sending the goal until every joint reads within ``settle_joint_error_max_rad``,
+   or raise at ``settle_timeout_s``.
+
+Nothing is sent before steps 1-4 pass. Each cycle judges, in this order: a fresh reading
+(``check_state``), the tracking error (D5), the run log (``check_healthy``), the stop
+flag, and the waypoint again (``check_waypoint``). It sends only if all pass. A failing
+cycle raises one ``MoveFault`` listing every reason, with the most severe class (D6):
+``REFUSED`` before anything is sent; otherwise ``BACKSTOP``, then ``STOP_AND_ALERT``, then
+``SAFE_PARK``, the order of ``check_state``. After a send, the motors are first stopped
+with ``limits.fault_stop_behaviour`` (hold: the last commanded target and feed-forward).
+What happens next, torque off after ``BACKSTOP`` included, is the session's (Inc 8b).
+
+Every reading, command and decision goes into the run log. Units are SI: rad, rad/s,
+N·m, s.
+"""
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import NoReturn
+
+import numpy as np
+
+from hivelab.arm.backend import ArmBackend, ArmBackendError, FaultClass, checked_joint_array
+from hivelab.constants import CONTROL_PERIOD_S, JOINT_NAMES, N_JOINTS
+from hivelab.motion.trajectory import min_jerk_trajectory
+from hivelab.robot.model import gravity_torque_nm
+from hivelab.runlog import RunLog, RunLogError
+from hivelab.safety.feedback import _SEVERITY, FeedbackHistory, check_state
+from hivelab.safety.gate import SafetyViolation, _text, check_target, check_waypoint
+from hivelab.safety.limits import RobotLimits
+
+_Fault = tuple[FaultClass, str]
+_Waypoint = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]  # q_prev, dq_prev, q, dq
+
+# Before anything is sent only REFUSED is raised, and never together with another class,
+# so its place in this order does not matter; the rest is check_state's order (05b D7).
+_CLASS_ORDER = (*_SEVERITY, FaultClass.REFUSED)
+
+
+@dataclass(frozen=True, eq=False)
+class MoveResult:
+    """A move that finished: the motors hold the goal, and every joint read within tolerance.
+
+    Attributes
+    ----------
+    history : FeedbackHistory
+        The latest history: pass it to the next ``check_state``.
+    q_held_rad : np.ndarray
+        The target the motors now hold, q_goal, shape (6,), in rad, read-only.
+    residual_rad : np.ndarray
+        Last good angle minus q_goal at the end, shape (6,), in rad, read-only.
+    settle_time_s : float
+        From the send of the last waypoint to the reading that settled, in s; 0.0 when
+        nothing was sent.
+    cycles : int
+        ``command_position`` calls sent.
+    overruns : int
+        Cycles that started more than one period late.
+    """
+
+    history: FeedbackHistory
+    q_held_rad: np.ndarray
+    residual_rad: np.ndarray
+    settle_time_s: float
+    cycles: int
+    overruns: int
+
+    def __post_init__(self) -> None:
+        """Store read-only copies of the arrays."""
+        for name in ("q_held_rad", "residual_rad"):
+            array = checked_joint_array(name, getattr(self, name))
+            array.flags.writeable = False
+            object.__setattr__(self, name, array)
+
+
+class MoveFault(SafetyViolation):
+    """A move stopped. The motors hold ``q_held_rad``; ``history`` is the latest one.
+
+    Attributes
+    ----------
+    reasons : tuple of str
+        Every reason of the failing cycle.
+    fault_class : FaultClass
+        The most severe class among them.
+    history : FeedbackHistory
+        The latest history: pass it to the next ``check_state`` on the held arm. The
+        history from before the move would judge the next frames against the pose the
+        arm has left.
+    q_held_rad : np.ndarray
+        The last target sent, which the motors hold; ``q_held_rad`` as passed to
+        ``move_joints`` if nothing was sent. Shape (6,), in rad, read-only.
+    """
+
+    def __init__(
+        self,
+        reasons: list[str],
+        fault_class: FaultClass,
+        *,
+        history: FeedbackHistory,
+        q_held_rad: np.ndarray,
+    ) -> None:
+        super().__init__(reasons, fault_class)
+        self.history = history
+        q_held = checked_joint_array("q_held_rad", q_held_rad)
+        q_held.flags.writeable = False
+        self.q_held_rad = q_held
+
+
+class _Move:
+    """What one move keeps between cycles, and the steps every cycle shares."""
+
+    def __init__(
+        self,
+        arm: ArmBackend,
+        q_goal: np.ndarray,
+        q_held: np.ndarray,
+        history: FeedbackHistory,
+        limits: RobotLimits,
+        run_log: RunLog,
+        clock: Callable[[], float],
+        wait_until: Callable[[float], None],
+        stop_requested: Callable[[], bool],
+        parking: bool,
+    ) -> None:
+        self.arm = arm
+        self.q_goal = q_goal
+        self.limits = limits
+        self.run_log = run_log
+        self.clock = clock
+        self.wait_until = wait_until
+        self.stop_requested = stop_requested
+        self.parking = parking
+        self.history = history
+        # The target the motors follow: the held one until the first send (D5).
+        self.q_commanded = q_held
+        self.sent = 0
+        # When the last waypoint was sent: the settle time and its timeout count from it,
+        # not from the hold commands that follow (D4.6).
+        self.last_waypoint_time_s = math.nan
+        self.read_time_s = clock()  # the latest reading's time, for the events
+        self.t0_s = math.nan  # the stream's schedule starts here (D4.5)
+        self.overruns = 0
+        # Per joint, the reading time at which the tracking error went above its limit;
+        # NaN while it is within it (D5; pre-check note 1: one timer per joint).
+        self.tracking_since_s = np.full(N_JOINTS, math.nan)
+
+    def wait_for_cycle(self, i: int) -> None:
+        """Wait for cycle i's start, t0 + i * CONTROL_PERIOD_S, and count it if late."""
+        # A product, not a running sum, so rounding does not accumulate (step 07, MINOR 2).
+        start_s = self.t0_s + i * CONTROL_PERIOD_S
+        self.wait_until(start_s)
+        late_s = self.clock() - start_s
+        # More than one period late: count it and move the schedule by the delay. Catching
+        # up instead would send several waypoints back to back, a jump of the target; this
+        # way the arm moves more slowly along the same path.
+        if late_s > CONTROL_PERIOD_S:
+            self.overruns += 1
+            self.t0_s += late_s
+
+    def judge(self, waypoint: _Waypoint | None, where: str, settle: bool = False) -> bool:
+        """Judge one fresh reading; raise MoveFault with every reason; return True if settled.
+
+        ``waypoint`` is re-checked unless None (step 1). With ``settle``, the reading
+        must also be settled before ``settle_timeout_s`` from the last waypoint (D4.6).
+        """
+        faults: list[_Fault] = []
+        state_passed = False
+        try:
+            state = self.arm.read_state()
+        except ArmBackendError as error:
+            faults.append((FaultClass.STOP_AND_ALERT, f"read_state failed: {error}"))
+        else:
+            self.read_time_s = state.read_time_s
+            self.run_log.log_reading(state)
+            try:
+                history, warnings = check_state(
+                    state, self.history, self.limits, parking=self.parking
+                )
+            except SafetyViolation as violation:
+                # No new history: tracking is not judged on this reading (pre-check note 3).
+                faults += [(violation.fault_class, reason) for reason in violation.reasons]
+            else:
+                self.history = history
+                self.run_log.log_warnings(state.read_time_s, warnings)
+                faults += self._tracking_faults()
+                state_passed = True
+
+        try:
+            self.run_log.check_healthy()
+        except RunLogError as error:
+            faults.append((FaultClass.STOP_AND_ALERT, f"run log: {error}"))
+        if self.stop_requested():
+            faults.append((FaultClass.STOP_AND_ALERT, "stop requested"))
+        # The waypoint passed before the move, so a failure now means something changed:
+        # STOP_AND_ALERT, not REFUSED (D6, R3).
+        if waypoint is not None:
+            try:
+                check_waypoint(*waypoint, CONTROL_PERIOD_S, self.limits)
+            except SafetyViolation as refusal:
+                faults += [
+                    (FaultClass.STOP_AND_ALERT, f"{where} failed its re-check: {reason}")
+                    for reason in refusal.reasons
+                ]
+
+        settled = False
+        if settle and state_passed:
+            settled, settle_fault = self._settle_check()
+            if settle_fault is not None:
+                faults.append(settle_fault)
+        if faults:
+            self.fail(faults)
+        return settled
+
+    def _tracking_faults(self) -> list[_Fault]:
+        """List the joints whose tracking error has stayed above its limit for the grace time."""
+        # The last good angle, never the reading's: a bad frame's values are not used (5b).
+        error_rad = np.abs(self.history.last_good_q_rad - self.q_commanded)
+        limit_rad = self.limits.tracking_joint_error_max_rad
+        grace_s = self.limits.tracking_grace_s
+        faults: list[_Fault] = []
+        for k in range(N_JOINTS):
+            if not error_rad[k] > limit_rad:
+                self.tracking_since_s[k] = math.nan
+                continue
+            if math.isnan(self.tracking_since_s[k]):
+                self.tracking_since_s[k] = self.read_time_s
+            lasted_s = self.read_time_s - float(self.tracking_since_s[k])
+            # Inclusive, as every bound of the gate: lasting exactly the grace time is a fault.
+            if lasted_s >= grace_s:
+                reason = (
+                    f"{JOINT_NAMES[k]} tracking error {_text(error_rad[k])} rad has been above "
+                    f"tracking_joint_error_max_rad {_text(limit_rad)} for {_text(lasted_s)} s, "
+                    f"at or above tracking_grace_s {_text(grace_s)}"
+                )
+                faults.append((FaultClass.STOP_AND_ALERT, reason))
+        return faults
+
+    def _settle_check(self) -> tuple[bool, _Fault | None]:
+        """Return whether every joint has settled, and the settle-timeout fault if any."""
+        residual_rad = self.history.last_good_q_rad - self.q_goal
+        tolerance_rad = self.limits.settle_joint_error_max_rad
+        latest_good = self.history.bad_in_a_row == 0
+        within = np.abs(residual_rad) <= tolerance_rad
+        if np.all(latest_good) and np.all(within):
+            return True, None
+
+        waited_s = self.read_time_s - self.last_waypoint_time_s
+        timeout_s = self.limits.settle_timeout_s
+        if waited_s < timeout_s:
+            return False, None
+        residuals = ", ".join(
+            f"{JOINT_NAMES[k]} {_text(residual_rad[k])} rad" for k in range(N_JOINTS)
+        )
+        reason = (
+            f"not settled {_text(waited_s)} s after the last waypoint, at or above "
+            f"settle_timeout_s {_text(timeout_s)}: residual {residuals}; "
+            f"settle_joint_error_max_rad {_text(tolerance_rad)}"
+        )
+        bad_joints = [JOINT_NAMES[k] for k in range(N_JOINTS) if not latest_good[k]]
+        if bad_joints:
+            reason += f"; latest frame bad on {', '.join(bad_joints)}"
+        return False, (FaultClass.STOP_AND_ALERT, reason)
+
+    def send(self, q_rad: np.ndarray, dq_rad_s: np.ndarray) -> float:
+        """Send one command, with the gravity feed-forward at the commanded q; log it.
+
+        Returns the clock time of the send, in s.
+        """
+        tau_ff_nm = gravity_torque_nm(q_rad)
+        send_time_s = self.clock()
+        try:
+            self.arm.command_position(q_rad, dq_rad_s, tau_ff_nm)
+        except ArmBackendError as error:
+            self.fail([(FaultClass.STOP_AND_ALERT, f"command_position failed: {error}")])
+        self.run_log.log_command(
+            "command", send_time_s, q_rad=q_rad, dq_rad_s=dq_rad_s, tau_ff_nm=tau_ff_nm
+        )
+        self.q_commanded = q_rad
+        self.sent += 1
+        return send_time_s
+
+    def fail(self, faults: list[_Fault]) -> NoReturn:
+        """Stop the motors if anything was sent, log the fault, and raise one MoveFault (D6)."""
+        # The most severe class present (D6).
+        classes = {fault_class for fault_class, _ in faults}
+        for fault_class in _CLASS_ORDER:
+            if fault_class in classes:
+                break
+        fault = MoveFault(
+            [reason for _, reason in faults],
+            fault_class,
+            history=self.history,
+            q_held_rad=self.q_commanded,
+        )
+        # Layer 1 comes first, so nothing, not even the log, stands between the fault and
+        # the hold. If nothing was sent, the motors still hold what the session gave them.
+        if self.sent > 0:
+            behaviour = self.limits.fault_stop_behaviour
+            send_time_s = self.clock()
+            try:
+                self.arm.stop(behaviour)
+            except ArmBackendError as hold_error:
+                # The software cannot hold the arm: the E-stop's case (section 6).
+                self.run_log.log_event(
+                    "fault", self.read_time_s, str(fault), fault_class=fault_class
+                )
+                failed = f"stop({behaviour.value}) failed: {hold_error}"
+                self.run_log.log_event("fault", self.read_time_s, failed)
+                raise hold_error from fault
+            self.run_log.log_command(f"stop_{behaviour.value}", send_time_s)
+        self.run_log.log_event("fault", self.read_time_s, str(fault), fault_class=fault_class)
+        raise fault
+
+
+def _checked_angles(name: str, values: np.ndarray) -> np.ndarray:
+    """Return a finite (6,) float64 copy of joint angles; raise if malformed."""
+    angles = checked_joint_array(name, values)
+    if not np.all(np.isfinite(angles)):
+        raise ValueError(f"{name} must be finite, got {angles}")
+    return angles
+
+
+def move_joints(
+    arm: ArmBackend,
+    q_goal_rad: np.ndarray,
+    *,
+    q_held_rad: np.ndarray,
+    history: FeedbackHistory,
+    limits: RobotLimits,
+    run_log: RunLog,
+    clock: Callable[[], float],
+    wait_until: Callable[[float], None],
+    stop_requested: Callable[[], bool],
+    parking: bool = False,
+) -> MoveResult:
+    """Move the arm from the target it holds to ``q_goal_rad``, checked and on the record.
+
+    The motors must be enabled and holding ``q_held_rad``. The steps and the checks of
+    each cycle are in the module docstring. Step 1 judges a fresh reading, as every
+    cycle does. Stream cycle i (i = 0 .. N-1) starts at t0 + i * ``CONTROL_PERIOD_S``,
+    with t0 the clock after planning, and sends waypoint i + 1; settle cycles continue
+    the same schedule. A settle cycle sends ``(q_goal, 0, gravity)`` only if its reading
+    has not settled, so a move settled at the first reading after the last waypoint
+    sends N commands. With Δq = 0 nothing is sent (N = 0, ``settle_time_s`` 0.0). The
+    run log gets a ``move_start`` event, then a ``move_end`` event or a ``fault`` event.
+
+    Parameters
+    ----------
+    arm : ArmBackend
+        The arm, enabled.
+    q_goal_rad : np.ndarray
+        Goal angles of joints 1-6, shape (6,), in rad.
+    q_held_rad : np.ndarray
+        The target the motors hold now, shape (6,), in rad: the move is planned from it.
+    history : FeedbackHistory
+        The latest history, from ``start_feedback`` or the previous call.
+    limits : RobotLimits
+        The limits, from ``load_limits``.
+    run_log : RunLog
+        The run's log.
+    clock : callable
+        Host monotonic time, in s; the same clock as the readings' ``read_time_s``.
+    wait_until : callable
+        Returns at or after the clock time it is given.
+    stop_requested : callable
+        Returns True once a stop is requested (the Ctrl-C flag the session sets).
+    parking : bool, default False
+        True only for the safe-park move; passed to ``check_state`` (05b D8).
+
+    Returns
+    -------
+    MoveResult
+        The latest history, the held target, the residual, the settle time, the
+        commands sent and the overruns.
+
+    Raises
+    ------
+    MoveFault
+        Listing every reason of the failing cycle, with the most severe class (D6).
+    ArmBackendError
+        If the hold after a fault cannot be sent (use the E-stop); its cause is the
+        ``MoveFault``.
+    TypeError, ValueError
+        If an argument is malformed; raised before anything is read.
+    """
+    # Every argument is checked before the first read: a malformed call is a bug in the
+    # caller and must not touch the arm.
+    if not isinstance(arm, ArmBackend):
+        raise TypeError(f"arm must be an ArmBackend, got {type(arm).__name__}")
+    q_goal = _checked_angles("q_goal_rad", q_goal_rad)
+    q_held = _checked_angles("q_held_rad", q_held_rad)
+    if not isinstance(history, FeedbackHistory):
+        raise TypeError(f"history must be a FeedbackHistory, got {type(history).__name__}")
+    if not isinstance(limits, RobotLimits):
+        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
+    if not isinstance(run_log, RunLog):
+        raise TypeError(f"run_log must be a RunLog, got {type(run_log).__name__}")
+    for name, function in (
+        ("clock", clock),
+        ("wait_until", wait_until),
+        ("stop_requested", stop_requested),
+    ):
+        if not callable(function):
+            raise TypeError(f"{name} must be callable, got {function!r}")
+    if not isinstance(parking, bool):
+        raise TypeError(f"parking must be a bool, got {parking!r}")
+
+    move = _Move(
+        arm, q_goal, q_held, history, limits, run_log, clock, wait_until, stop_requested, parking
+    )
+    run_log.log_event(
+        "move_start",
+        move.read_time_s,
+        f"q_goal_rad {q_goal.tolist()} from q_held_rad {q_held.tolist()}",
+    )
+
+    # Steps 1-2: the arm as it is now, then the goal.
+    move.judge(None, "the reading before the move")
+    try:
+        check_target(q_goal, limits)
+    except SafetyViolation as refusal:
+        move.fail([(FaultClass.REFUSED, f"goal: {reason}") for reason in refusal.reasons])
+
+    # Steps 3-4: plan from the held target, then check every waypoint before sending any.
+    # The same q_held array starts the plan and the first check (step 6 note).
+    q_plan, dq_plan = min_jerk_trajectory(q_held, q_goal, limits)
+    n = len(q_plan)
+    at_rest = np.zeros(N_JOINTS)
+    waypoints: list[_Waypoint] = []
+    for i in range(n):
+        q_prev, dq_prev = (q_held, at_rest) if i == 0 else (q_plan[i - 1], dq_plan[i - 1])
+        waypoints.append((q_prev, dq_prev, q_plan[i], dq_plan[i]))
+    for i, waypoint in enumerate(waypoints):
+        try:
+            check_waypoint(*waypoint, CONTROL_PERIOD_S, limits)
+        except SafetyViolation as refusal:
+            reasons = [f"waypoint {i + 1} of {n}: {reason}" for reason in refusal.reasons]
+            move.fail([(FaultClass.REFUSED, reason) for reason in reasons])
+
+    if n == 0:
+        residual_rad = move.history.last_good_q_rad - q_goal
+        run_log.log_event("move_end", move.read_time_s, "no move: q_goal equals q_held_rad")
+        return MoveResult(move.history, q_goal, residual_rad, 0.0, 0, 0)
+
+    # Step 5: stream, one waypoint per cycle.
+    move.t0_s = clock()
+    for i, waypoint in enumerate(waypoints):
+        move.wait_for_cycle(i)
+        move.judge(waypoint, f"waypoint {i + 1} of {n}")
+        move.last_waypoint_time_s = move.send(q_plan[i], dq_plan[i])
+
+    # Step 6: settle, holding the goal; the re-check of (q_goal, 0) passes trivially.
+    hold = (q_goal, at_rest, q_goal, at_rest)
+    cycle = n
+    while True:
+        move.wait_for_cycle(cycle)
+        if move.judge(hold, "the hold at q_goal", settle=True):
+            break
+        move.send(q_goal, at_rest)
+        cycle += 1
+
+    residual_rad = move.history.last_good_q_rad - q_goal
+    settle_time_s = move.read_time_s - move.last_waypoint_time_s
+    run_log.log_event(
+        "move_end",
+        move.read_time_s,
+        f"settled {_text(settle_time_s)} s after the last waypoint; {move.sent} commands, "
+        f"{move.overruns} overruns; residual_rad {residual_rad.tolist()}",
+    )
+    return MoveResult(move.history, q_goal, residual_rad, settle_time_s, move.sent, move.overruns)
