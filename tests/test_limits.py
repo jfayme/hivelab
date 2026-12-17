@@ -555,3 +555,50 @@ def test_direct_construction_checks_count_field_types_and_bounds() -> None:
     assert type(normalized.feedback_startup_readings_min) is int
     assert normalized.feedback_bad_in_a_row_max == 0
     assert normalized.feedback_startup_readings_min == 2
+
+
+def test_speed_max_loads_as_float_matching_csv() -> None:
+    """feedback,speed_max loads as a float equal to the CSV value (sub-plan 05c, D1)."""
+    limits = load_limits()
+    _, rows = _read_real_csv_table()
+    expected = float(rows[_row_index(rows, "feedback", "speed_max")][2])
+
+    assert type(limits.feedback_speed_max_rad_s) is float
+    assert limits.feedback_speed_max_rad_s == expected
+
+
+def test_speed_max_rejects_wrong_unit_and_non_positive_values(tmp_path: Path) -> None:
+    """feedback,speed_max refuses deg/s, 0, and negative values (sub-plan 05c)."""
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", "speed_max")][4] = "deg/s"
+    wrong_unit = _write_csv(tmp_path / "wrong_speed_unit.csv", header, rows)
+    with pytest.raises(ValueError, match=r"feedback,speed_max.*unit"):
+        load_limits(wrong_unit)
+
+    for bad_value in ("0", "-0.5"):
+        header, rows = _read_real_csv_table()
+        rows[_row_index(rows, "feedback", "speed_max")][2] = bad_value
+        path = _write_csv(tmp_path / f"bad_speed_{bad_value}.csv", header, rows)
+        with pytest.raises(ValueError, match="feedback_speed_max_rad_s"):
+            load_limits(path)
+
+
+def test_speed_max_must_strictly_exceed_every_joint_velocity_cap(tmp_path: Path) -> None:
+    """feedback,speed_max at or below any joint's velocity_max is refused (05c D1, pre-check 3)."""
+    base = load_limits()
+    max_joint_cap = float(np.max(base.joint_velocity_max_rad_s))
+
+    for bad_speed in (max_joint_cap, float(np.nextafter(max_joint_cap, 0.0))):
+        header, rows = _read_real_csv_table()
+        rows[_row_index(rows, "feedback", "speed_max")][2] = repr(bad_speed)
+        path = _write_csv(tmp_path / "speed_not_above_cap.csv", header, rows)
+        with pytest.raises(ValueError, match=r"feedback_speed_max_rad_s.*joint_velocity_max_rad_s"):
+            load_limits(path)
+
+    # Raising only a non-first joint's cap to speed_max proves all 6 joints are checked.
+    raised_caps = base.joint_velocity_max_rad_s.copy()
+    raised_caps[3] = base.feedback_speed_max_rad_s
+    with pytest.raises(
+        ValueError, match=r"joint4.*feedback_speed_max_rad_s.*joint_velocity_max_rad_s"
+    ):
+        dataclasses.replace(base, joint_velocity_max_rad_s=raised_caps)

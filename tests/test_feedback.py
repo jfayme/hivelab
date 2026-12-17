@@ -425,6 +425,369 @@ def test_extreme_finite_jump_emits_no_numpy_warning() -> None:
     np.testing.assert_array_equal(next_hist.bad_total, np.ones(N_JOINTS, dtype=int))
 
 
+# --- 3b. Measured-speed watch (sub-plan 05c, D2-D5) ---------------------------
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_speed_exact_limit_passes_and_nextafter_above_is_bad(sign: float) -> None:
+    """At exact 1/32 s frame-time interval, +-speed_max*dt passes and one ULP above warns."""
+    limits = load_limits()
+    dt = 1.0 / 32.0
+    max_step = limits.feedback_speed_max_rad_s * dt
+    # Ensure only the speed watch decides here, not the jump check.
+    assert math.nextafter(max_step, math.inf) <= limits.feedback_jump_max_rad
+
+    t_prev = 1.0
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, t_prev))
+
+    q_exact = np.zeros(N_JOINTS, dtype=float)
+    q_exact[4] = sign * max_step
+    exact_state = _make_state(
+        q_rad=q_exact,
+        age_s=np.full(N_JOINTS, 0.01),
+        seq=np.full(N_JOINTS, 11),
+        read_time_s=t_prev + dt + 0.01,
+    )
+    next_hist, state_warnings = check_state(exact_state, history, limits)
+    assert state_warnings == ()
+    assert next_hist.last_good_q_rad[4] == sign * max_step
+    assert next_hist.last_good_frame_time_s[4] == pytest.approx(t_prev + dt)
+    assert next_hist.bad_total[4] == 0
+
+    q_above = np.zeros(N_JOINTS, dtype=float)
+    q_above[4] = sign * math.nextafter(max_step, math.inf)
+    above_state = _make_state(
+        q_rad=q_above,
+        age_s=np.full(N_JOINTS, 0.01),
+        seq=np.full(N_JOINTS, 11),
+        read_time_s=t_prev + dt + 0.01,
+    )
+    bad_hist, bad_warnings = check_state(above_state, history, limits)
+    assert len(bad_warnings) == 1
+    assert "joint5" in bad_warnings[0]
+    assert "feedback_speed_max_rad_s" in bad_warnings[0]
+    assert "since the last good frame" in bad_warnings[0]
+    assert "feedback_jump_max_rad" not in bad_warnings[0]
+    assert bad_hist.bad_in_a_row[4] == 1
+    assert bad_hist.bad_total[4] == 1
+    assert bad_hist.last_good_q_rad[4] == 0.0
+    assert bad_hist.last_good_frame_time_s[4] == t_prev
+
+
+def test_two_overspeed_frames_in_a_row_raise_and_clean_recovery_warns_only() -> None:
+    """Two consecutive overspeed frames raise STOP_AND_ALERT; recovery within speed_max resets."""
+    limits = load_limits()
+    dt = 1.0 / 32.0
+    t_prev = 1.0
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, t_prev))
+    step_over = math.nextafter(limits.feedback_speed_max_rad_s * dt, math.inf)
+    assert step_over <= limits.feedback_jump_max_rad
+
+    # Frame 11: first overspeed -> warning only.
+    q1 = np.zeros(N_JOINTS, dtype=float)
+    q1[2] = step_over
+    hist1, w1 = check_state(
+        _make_state(
+            q_rad=q1,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 11),
+            read_time_s=t_prev + dt + 0.01,
+        ),
+        history,
+        limits,
+    )
+    assert len(w1) == 1
+    assert "feedback_speed_max_rad_s" in w1[0]
+
+    # Frame 12 continuing fast (3 * dt * speed_max from 0.0 over 2 * dt = 1.5x limit) raises.
+    q2_fast = np.zeros(N_JOINTS, dtype=float)
+    q2_fast[2] = 3.0 * limits.feedback_speed_max_rad_s * dt
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(
+            _make_state(
+                q_rad=q2_fast,
+                age_s=np.full(N_JOINTS, 0.01),
+                seq=np.full(N_JOINTS, 12),
+                read_time_s=t_prev + 2.0 * dt + 0.01,
+            ),
+            hist1,
+            limits,
+        )
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any(
+        "joint3" in r and "feedback_bad_in_a_row_max" in r for r in exc_info.value.reasons
+    ), exc_info.value.reasons
+
+    # Instead, a clean frame within speed_max * (2 * dt) of the last good angle resets streak.
+    q2_recover = np.zeros(N_JOINTS, dtype=float)
+    q2_recover[2] = 0.5 * limits.feedback_speed_max_rad_s * dt
+    hist_ok, w_ok = check_state(
+        _make_state(
+            q_rad=q2_recover,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 12),
+            read_time_s=t_prev + 2.0 * dt + 0.01,
+        ),
+        hist1,
+        limits,
+    )
+    assert w_ok == ()
+    assert hist_ok.bad_in_a_row[2] == 0
+    assert hist_ok.bad_total[2] == 1
+    assert hist_ok.last_good_q_rad[2] == q2_recover[2]
+
+
+def test_speed_uses_true_interval_across_skipped_and_bad_frames() -> None:
+    """Skipped or bad frames widen the denominator to the last good frame time (05c D2)."""
+    limits = load_limits()
+    dt = 1.0 / 32.0
+    t_prev = 1.0
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, t_prev))
+
+    # 1.5 * speed_max * dt is within jump_max (0.0234375 <= 0.025) and within speed over 2*dt,
+    # but exceeds speed_max over dt alone.
+    step_1p5 = 1.5 * limits.feedback_speed_max_rad_s * dt
+    assert step_1p5 <= limits.feedback_jump_max_rad
+    q_step = np.zeros(N_JOINTS, dtype=float)
+    q_step[1] = step_1p5
+
+    _, w_single = check_state(
+        _make_state(
+            q_rad=q_step,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 11),
+            read_time_s=t_prev + dt + 0.01,
+        ),
+        history,
+        limits,
+    )
+    assert len(w_single) == 1
+    assert "feedback_speed_max_rad_s" in w_single[0]
+
+    hist_skip, w_skip = check_state(
+        _make_state(
+            q_rad=q_step,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 12),
+            read_time_s=t_prev + 2.0 * dt + 0.01,
+        ),
+        history,
+        limits,
+    )
+    assert w_skip == ()
+    assert hist_skip.last_good_q_rad[1] == step_1p5
+    assert hist_skip.last_good_frame_time_s[1] == pytest.approx(t_prev + 2.0 * dt)
+
+    # After a jump-bad frame at seq 11, frame 12 is still measured from seq 10 (2 * dt ago).
+    q_jump = np.zeros(N_JOINTS, dtype=float)
+    q_jump[1] = math.nextafter(limits.feedback_jump_max_rad, math.inf)
+    hist_after_jump, w_jump = check_state(
+        _make_state(
+            q_rad=q_jump,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 11),
+            read_time_s=t_prev + dt + 0.01,
+        ),
+        history,
+        limits,
+    )
+    assert len(w_jump) == 1
+    hist_recovered, w_recovered = check_state(
+        _make_state(
+            q_rad=q_step,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 12),
+            read_time_s=t_prev + 2.0 * dt + 0.01,
+        ),
+        hist_after_jump,
+        limits,
+    )
+    assert w_recovered == ()
+    assert hist_recovered.bad_in_a_row[1] == 0
+    assert hist_recovered.bad_total[1] == 1
+
+
+def test_speed_uses_frame_time_not_read_time() -> None:
+    """Read times dt apart with ages differing so frame times are 2*dt apart use 2*dt."""
+    limits = load_limits()
+    dt = 1.0 / 32.0
+    # Reading at read_time_s=1.05 with age_s = dt + 0.01 had frame_time = 1.04 - dt.
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, 1.04 - dt))
+    q_step = np.zeros(N_JOINTS, dtype=float)
+    q_step[0] = 1.5 * limits.feedback_speed_max_rad_s * dt
+    assert q_step[0] <= limits.feedback_jump_max_rad
+
+    # Next read is only dt later (read_time_s = 1.05 + dt), but its packet is fresh (age 0.01),
+    # so true frame_time = 1.04 + dt, giving 2 * dt between frames -> speed 0.75 * speed_max.
+    next_hist, state_warnings = check_state(
+        _make_state(
+            q_rad=q_step,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 11),
+            read_time_s=1.05 + dt,
+        ),
+        history,
+        limits,
+    )
+    assert state_warnings == ()
+    assert next_hist.last_good_frame_time_s[0] == pytest.approx(1.04 + dt)
+
+
+@pytest.mark.parametrize("delta_s", [0.0, -0.005])
+def test_higher_seq_with_non_advancing_frame_time_raises_stop_and_alert(delta_s: float) -> None:
+    """A higher seq whose frame_time <= last_good_frame_time_s raises STOP_AND_ALERT (05c D4)."""
+    limits = load_limits()
+    t_prev = 1.0
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, t_prev))
+    ages = np.full(N_JOINTS, 0.01, dtype=float)
+    read_time_s = t_prev + 0.05
+    # Put joint 4's frame_time at t_prev + delta_s while other joints advance cleanly.
+    ages[3] = read_time_s - (t_prev + delta_s)
+    state = _make_state(age_s=ages, seq=np.full(N_JOINTS, 11), read_time_s=read_time_s)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(state, history, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("joint4" in r and "not later than" in r for r in exc_info.value.reasons), (
+        exc_info.value.reasons
+    )
+
+
+@pytest.mark.parametrize("bad_age", [math.inf, math.nan])
+def test_non_finite_age_skips_frame_time_order_and_speed_checks(bad_age: float) -> None:
+    """Non-finite age raises stale/corrupt without spurious not-later or NaN speed (pre-check 1)."""
+    limits = load_limits()
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, 1.0))
+    ages = np.full(N_JOINTS, 0.01, dtype=float)
+    ages[1] = bad_age
+    state = _make_state(age_s=ages, seq=np.full(N_JOINTS, 11), read_time_s=1.03)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(state, history, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    reasons = exc_info.value.reasons
+    assert len(reasons) == 1
+    assert "joint2" in reasons[0]
+    assert "not later than" not in reasons[0]
+    assert "feedback_speed_max_rad_s" not in reasons[0]
+
+
+def test_step_between_speed_limit_and_jump_max_warns_and_jump_plus_speed_lists_both() -> None:
+    """Step in (speed_max*dt, jump_max] warns on speed only; > jump_max lists both (pre-check 2)."""
+    limits = load_limits()
+    t_prev = 1.0
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, t_prev))
+    speed_step_20ms = limits.feedback_speed_max_rad_s * CONTROL_PERIOD_S
+    assert speed_step_20ms < limits.feedback_jump_max_rad
+
+    # Midpoint (0.0175 rad for default limits): passes 5b jump check, flagged by 5c speed watch.
+    q_mid = np.zeros(N_JOINTS, dtype=float)
+    q_mid[4] = 0.5 * (speed_step_20ms + limits.feedback_jump_max_rad)
+    hist_mid, w_mid = check_state(
+        _make_state(
+            q_rad=q_mid,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 11),
+            read_time_s=t_prev + CONTROL_PERIOD_S + 0.01,
+        ),
+        history,
+        limits,
+    )
+    assert len(w_mid) == 1
+    assert "joint5" in w_mid[0]
+    assert "feedback_speed_max_rad_s" in w_mid[0]
+    assert "feedback_jump_max_rad" not in w_mid[0]
+    assert hist_mid.bad_total[4] == 1
+
+    # Above jump_max over 20 ms: fails both jump and speed in 1 warning, counting once.
+    q_both = np.zeros(N_JOINTS, dtype=float)
+    q_both[4] = math.nextafter(limits.feedback_jump_max_rad, math.inf)
+    hist_both, w_both = check_state(
+        _make_state(
+            q_rad=q_both,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 11),
+            read_time_s=t_prev + CONTROL_PERIOD_S + 0.01,
+        ),
+        history,
+        limits,
+    )
+    assert len(w_both) == 1
+    assert "feedback_jump_max_rad" in w_both[0]
+    assert "feedback_speed_max_rad_s" in w_both[0]
+    assert hist_both.bad_in_a_row[4] == 1
+    assert hist_both.bad_total[4] == 1
+
+
+def test_speed_watch_measures_from_start_feedback_and_stays_active_when_parking() -> None:
+    """First check_state uses start_feedback frame time; parking=True keeps speed watch active."""
+    limits = load_limits()
+    dt = 1.0 / 32.0
+    readings = [
+        _make_state(seq=np.full(N_JOINTS, 1), age_s=np.full(N_JOINTS, 0.01), read_time_s=1.00),
+        _make_state(seq=np.full(N_JOINTS, 2), age_s=np.full(N_JOINTS, 0.01), read_time_s=1.02),
+        _make_state(seq=np.full(N_JOINTS, 3), age_s=np.full(N_JOINTS, 0.01), read_time_s=1.04),
+    ]
+    history, _ = start_feedback(readings, limits)
+    # Latest startup frame arrived at 1.04 - 0.01 = 1.03 s.
+    np.testing.assert_allclose(history.last_good_frame_time_s, np.full(N_JOINTS, 1.03))
+
+    # Over dt from 1.03 s, 1.5 * speed_max * dt fails speed even with parking=True.
+    q_fast = np.zeros(N_JOINTS, dtype=float)
+    q_fast[0] = 1.5 * limits.feedback_speed_max_rad_s * dt
+    assert q_fast[0] <= limits.feedback_jump_max_rad
+    park_temps = np.full(N_JOINTS, 30.0, dtype=float)
+    park_temps[2] = limits.motor_temperature_park_and_cool_c
+
+    hist1, w1 = check_state(
+        _make_state(
+            q_rad=q_fast,
+            temp_c=park_temps,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 4),
+            read_time_s=1.04 + dt,
+        ),
+        history,
+        limits,
+        parking=True,
+    )
+    assert any("joint1" in w and "feedback_speed_max_rad_s" in w for w in w1)
+    assert any("joint3" in w and "motor_temperature_park_and_cool_c" in w for w in w1)
+    assert hist1.bad_in_a_row[0] == 1
+
+    # Over 2 * dt from 1.03 s, the same q_fast clears and resets bad_in_a_row while parking=True.
+    hist2, w2 = check_state(
+        _make_state(
+            q_rad=q_fast,
+            temp_c=park_temps,
+            age_s=np.full(N_JOINTS, 0.01),
+            seq=np.full(N_JOINTS, 5),
+            read_time_s=1.04 + 2.0 * dt,
+        ),
+        hist1,
+        limits,
+        parking=True,
+    )
+    assert hist2.bad_in_a_row[0] == 0
+    assert not any("feedback_speed_max_rad_s" in w for w in w2)
+
+    # Non-advancing frame time still raises STOP_AND_ALERT when parking=True.
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(
+            _make_state(
+                temp_c=park_temps,
+                age_s=np.full(N_JOINTS, 0.01),
+                seq=np.full(N_JOINTS, 6),
+                read_time_s=1.04 + 2.0 * dt,
+            ),
+            hist2,
+            limits,
+            parking=True,
+        )
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("not later than" in r for r in exc_info.value.reasons)
+
+
 def test_repeated_good_frame_with_non_finite_temp_raises() -> None:
     """A synthetic repeated good frame with NaN temp_c must not pass silently (pre-check note 2)."""
     limits = load_limits()
@@ -1205,3 +1568,30 @@ def test_sim_arm_paused_from_start_fails_startup_consensus() -> None:
         start_feedback(readings, limits)
     assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
     assert any("joint1" in r and "stale" in r for r in exc_info.value.reasons)
+
+
+def test_sim_arm_inject_implausible_between_speed_and_jump_triggers_speed_watch() -> None:
+    """SimArm offset in (speed_max*dt, jump_max] triggers speed_max only (step 05c)."""
+    limits = load_limits()
+    arm, clock = _make_sim_arm()
+    history, _ = _startup_sim_arm(arm, clock, limits)
+
+    speed_step = limits.feedback_speed_max_rad_s * CONTROL_PERIOD_S
+    assert speed_step < limits.feedback_jump_max_rad
+    midpoint_offset = 0.5 * (speed_step + limits.feedback_jump_max_rad)
+
+    arm.inject_implausible(5, midpoint_offset, count=1)
+    clock.advance(CONTROL_PERIOD_S)
+    history, state_warnings = check_state(arm.read_state(), history, limits)
+    assert len(state_warnings) == 1
+    assert "joint5" in state_warnings[0]
+    assert "feedback_speed_max_rad_s" in state_warnings[0]
+    assert "feedback_jump_max_rad" not in state_warnings[0]
+    assert history.bad_in_a_row[4] == 1
+    assert history.bad_total[4] == 1
+
+    clock.advance(CONTROL_PERIOD_S)
+    history, clean_warnings = check_state(arm.read_state(), history, limits)
+    assert clean_warnings == ()
+    assert history.bad_in_a_row[4] == 0
+    assert history.bad_total[4] == 1
