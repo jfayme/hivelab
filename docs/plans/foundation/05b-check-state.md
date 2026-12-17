@@ -1,0 +1,148 @@
+# Step 5b: Safety gate, feedback checks (`check_state`)
+
+- **Master plan:** `../foundation.md` (Inc 5b; split into 5b and 5c on 2026-12-17, your decision, so that Inc 8a need not wait for question 10)
+- **Progress and approval:** `./progress.md`
+- **Estimated session:** build about 60 min (Claude) plus your CSV edit about 10 min; tests about 50 min (Gemini), a separate session
+
+## 0. Handoff
+- **Build:** `Claude` (Opus, xhigh) · **CSV rows and commit:** you (D10) · **Tests:** `Gemini` (Hydrogen at High)
+- **Branch:** `sci-foundation` (the plan's only branch)
+- **Read first:** this file; `./progress.md`; `../foundation.md` section 6 (plausibility, temperatures, fault response) and the Inc 5b, 5c, 8a and 8b cards; `src/hivelab/safety/gate.py` (`SafetyViolation`); `src/hivelab/safety/limits.py`; `src/hivelab/arm/backend.py` (`JointState`, `ArmBackend.read_state`); `src/hivelab/arm/sim.py` (the fault injectors).
+- **Prompts, in order** (you paste each to the named model; one model works on the branch at a time):
+  1. To Gemini (Neon at High): `Pre-check docs/plans/foundation/05b-check-state.md with sci-review (sub-plan mode).`
+  2. To Gemini (Hydrogen at High): `Build the review page for docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 1 (page) and its section 8 (Review brief).`
+  3. To Claude, after your approval: `Build docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 4. Stop before committing (step 4).`
+  4. You: the two CSV rows and the commit (step 4).
+  5. To Gemini (Hydrogen at High): `Test docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 4 (tests).`
+  6. To Gemini (Neon at High): `Run sci-review on step 05b of docs/plans/foundation.md (the step's commits in progress.md).`
+
+  If you choose D10's alternative (the two counts as private constants), there is no CSV edit: prompt 3 drops "Stop before committing" and step 4 is skipped.
+
+## 1. Goal
+Judge every reading of the arm before anything uses it: stale, corrupt or implausible feedback stops motion, a single bad reading is counted and skipped, and the temperature ladder and motor fault flags are acted on. Also build the first trusted reading, by the startup consensus. Inc 8a (`move_joints`) and Inc 8b (the session) call these on every cycle. The measured-speed watch, which needs the `feedback,speed_max` value, follows in Inc 5c.
+
+## 2. Known Answers Needed
+- **Builds on:** `SafetyViolation` (`gate.py`, `6ff57a5`, `b53ba8b`); `JointState`, `FaultClass`, `checked_joint_array` (`backend.py`); the `RobotLimits` fields `feedback_age_max_s` (0.1 s), `feedback_jump_max_rad` (0.025 rad), `motor_temperature_warn_c`, `motor_temperature_park_and_cool_c` and `motor_temperature_final_c` (75, 90, 125 °C; names from `9e8a736`); `N_JOINTS`, `JOINT_NAMES` (`constants.py`); `SimArm`, `ManualClock` and the injectors (`sim.py`, `0245494`).
+- **Values:** all from `load_limits()`; no test writes a limit as a literal. The incident case is the 2026-12-11 J5 reading, a jump of 0.0425 rad (the `feedback,jump_max` row's source).
+- **New rows (D10), written by you with their source:**
+  - `feedback,bad_in_a_row_max` = 1, unit `count`: "two bad readings in a row stop motion" (`foundation.md` section 6, approved at Gate 1 on 2026-12-15).
+  - `feedback,startup_readings_min` = 3, unit `count`: "three readings with distinct sequence numbers before `enable()`" (Gate 1 H2, 2026-12-15).
+- **Not needed:** `feedback,speed_max` (Inc 5c).
+
+## 3. Design Decisions and Scope
+
+**Files.**
+- New `src/hivelab/safety/feedback.py`: `FeedbackHistory`, `start_feedback`, `check_state`. About 230 lines; the logic is about 110, the rest docstrings and one message per check, as in 5a.
+- `src/hivelab/safety/limits.py`: the two count rows (D10), about 25 lines.
+- `tests/test_limits.py`: the CSV row count, 69 → 71. One line, changed by Claude with your approval of D10 so that the commit is green (as in `bc70f78`).
+- `docs/plans/foundation.md`: the Inc 5b card aligned with the approved decisions. `gate.py`: its module docstring points to `feedback.py`.
+
+**Signatures.**
+
+```python
+@dataclass(frozen=True, eq=False)
+class FeedbackHistory:
+    """What check_state remembers per motor between readings; arrays (6,), read-only."""
+
+    last_good_q_rad: np.ndarray  # float, finite: angle of the last good frame
+    last_good_frame_time_s: np.ndarray  # float, finite: its frame time (Inc 5c)
+    last_seq: np.ndarray  # int >= 0: sequence number of the last frame judged
+    bad_in_a_row: np.ndarray  # int >= 0: bad frames since the last good one
+    bad_total: np.ndarray  # int >= 0: bad frames since the history started
+
+
+def start_feedback(
+    readings: Sequence[JointState], limits: RobotLimits
+) -> tuple[FeedbackHistory, tuple[str, ...]]: ...
+
+
+def check_state(
+    state: JointState,
+    history: FeedbackHistory,
+    limits: RobotLimits,
+    *,
+    parking: bool = False,
+) -> tuple[FeedbackHistory, tuple[str, ...]]: ...
+```
+
+Both functions return the new history and the warnings, one line each. Both raise one `SafetyViolation` listing every reason (D7). A malformed call raises `TypeError` or `ValueError`, as in 5a D5. A frame time is `read_time_s - age_s`.
+
+**Decisions (for your approval).**
+- **D1. The split (your decision, 2026-12-17).** 5b is everything on the Inc 5b card except the measured-speed watch, plus the startup consensus (D9). 5c adds the `feedback,speed_max` row, its loader field, the speed watch over the true time between good frames, and a check that each new frame is later than the last good one. You build 5c when you give the value, and before Gate 2 and any powered motion. Until then nothing watches measured speed: 8a's tracking check catches a fall away from the commanded path, and nothing runs on hardware.
+- **D2. A new module, `hivelab/safety/feedback.py`.** `gate.py` checks what we are about to command, in 317 lines; `feedback.py` judges what the motors report. Both sit in one package, so the one-gate rule (`AGENTS.md`) holds, and `SafetyViolation` is imported from `gate.py`. Rejected: appending to `gate.py`, which would mix two jobs in about 550 lines.
+- **D3. A pure function, and an immutable history the caller passes back in.** `check_state` returns a new `FeedbackHistory` and the caller (8a, 8b) keeps it. Per motor it holds the last good angle, that frame's time, the last sequence number judged, the bad frames in a row and the bad frames in total (the count 8a's run record reports). The frame time goes unused until 5c, but storing it now means the history and its tests don't change then. Rejected: the card's `check_state(state, last_good_state)` with a `JointState`, which can hold neither the counts nor per-motor last good values taken from different reads. Also rejected: a stateful monitor object, whose hidden state is harder to test and unlike the rest of the gate.
+- **D4. Each frame is judged once, and as a whole.** Per motor, compare the sequence number with `last_seq`:
+  - below: the sequence went backwards, a fault;
+  - equal: no new frame, so nothing is judged or counted again (the age check, D5, decides when it is stale);
+  - above: a new frame. It is bad if its angle, torque or temperature is NaN or infinite, or if its angle is more than `feedback_jump_max_rad` from the last good angle. A change of exactly `jump_max` passes (inclusive, as in 5a D3). Skipped frames do not widen the threshold (section 6).
+
+  A bad frame is counted, and none of its values are used, including its temperature and fault flags, because they all arrive in the same CAN frame as the angle. The next frame is compared with the last good angle. A single bad frame is a warning. Once `bad_in_a_row` exceeds `feedback_bad_in_a_row_max`, the motor has a fault: with the value 1, that happens at its second bad frame in a row. The count is per motor: one bad frame on joint 2 followed by one on joint 5 is not two in a row.
+- **D5. Feedback age, checked on every call.** An age with 0 < `age_s` ≤ `feedback_age_max_s` passes. Above that is stale, including inf, a motor that has never reported. NaN, zero or a negative age is corrupt, since the contract never reports an age of 0. Both are faults.
+- **D6. Temperature levels and fault flags are judged on each motor's latest good frame.** That is either a new good frame, or the unchanged frame if it was good. A level counts as reached at or above its value: 75 °C gives a warning, 90 °C `SAFE_PARK`, 125 °C `BACKSTOP`. This reads "at 90 °C" (section 6, H1) as ≥ 90.0; reading it as ">" would move each level up by one 0.1 °C step. Any nonzero `fault_flags` is a fault. One good frame is enough to act. Rejected: confirming a level over two frames. It would stop one false high reading from cutting torque (joints 2-3 drop when unfolded), at a cost of 20 ms, but nothing suggests such readings happen: CAN frames carry a checksum, and the one bad value seen so far (2026-12-11) read near 0, not high. Revisit if the logs from Gate 3 or Inc 13 show one.
+- **D7. One error per call, listing every reason, with the most severe class.** The order is `BACKSTOP` (125 °C), then `STOP_AND_ALERT` (a stale or corrupt age, a sequence going backwards, too many bad frames in a row, fault flags), then `SAFE_PARK` (90 °C, which section 6 allows only with fresh feedback and no motor fault). Warnings (75 °C, a single bad frame) are returned, never raised. When the function raises, it returns no new history, so the caller keeps the one it had. A persisting fault therefore raises again on the next call, and a 125 °C reading still reaches `BACKSTOP`.
+- **D8. `parking=True` is for the safe-park move only.** The M1 park (section 6) is a move made while a motor is at 90 °C or more, so with the default the park would stop at its first cycle. With `parking=True`, the 90 °C level becomes a warning, while 125 °C and every feedback fault still raise. The default is False, so a caller that forgets the keyword fails closed. Adding it now means 8a and 8b call the same function the sci-review checked. Rejected: catching `SAFE_PARK` inside the park loop, which would lose the updated history (D7).
+- **D9. The startup consensus, `start_feedback(readings, limits)`, is the only way to start a history.** `readings` are successive `read_state()` results, in order. For each motor, it needs at least `feedback_startup_readings_min` frames with distinct sequence numbers; repeats of one frame count once. Every frame must pass D4-D6, and no bad frame is allowed at all. Their angles must span at most `jump_max` (max − min, inclusive). The history starts from the latest frame. A failure raises `STOP_AND_ALERT`, or `BACKSTOP` or `SAFE_PARK` for temperature as in D7. With torque off, 8b decides what each class means; it never enables. The caller collects the readings: 8b, with its own timeout. Rejected: building the consensus in 8b, already the largest increment. Also rejected: starting a history from one reading, which section 6 rules out ("a single bad reading cannot become the first target").
+- **D10. The two counts are your values, so they go in the CSV (your choice).** "Two bad readings in a row" (section 6) and "three readings" (Gate 1 H2) decide when the arm stops or may start, as `tracking,grace_s` does. The three-bucket rule (`AGENTS.md`) therefore puts them in `robot_limits.csv`:
+  - `feedback,bad_in_a_row_max` = 1, unit `count`: the most bad frames in a row a motor may send; one more stops motion. Field `feedback_bad_in_a_row_max`.
+  - `feedback,startup_readings_min` = 3, unit `count`. Field `feedback_startup_readings_min`.
+
+  The loader requires whole numbers, stores them as `int`, and refuses `bad_in_a_row_max` < 0 and `startup_readings_min` < 2. Your CSV edit and the code land in one commit, as in Inc 7′, because the loader refuses a file with a missing row. Alternative: private named constants in `feedback.py` that cite section 6 and H2. That needs no CSV edit, but bucket 3 of the rule is for mathematical identities and numerical guards, and these counts are neither.
+
+**Out of scope:** the measured-speed watch (5c); what the session does with each class (8b); the tracking-error check (8a).
+
+**Edge cases and fail-closed rules.**
+- A motor that has never reported (age inf, sequence −1, NaN values) is both stale and "sequence went backwards"; both reasons are listed.
+- Inputs are never changed; the returned history holds read-only copies.
+- `TypeError` if `state` is not a `JointState`, `history` not a `FeedbackHistory`, `limits` not a `RobotLimits`, `parking` not a `bool`, or `readings` not a sequence of `JointState`. `ValueError` for an empty `readings`.
+- A directly constructed `FeedbackHistory` checks shapes, finite floats and non-negative integers (`checked_joint_array`), like `JointState`.
+
+## 4. Steps (10-25 min Each)
+1. **Count rows in the loader** (Claude, D10, about 15 min): in `limits.py`, the two rows with unit `count`, a whole-number check, `int` fields and the two lower bounds; in `tests/test_limits.py`, the row count 69 → 71.
+2. **History and `check_state`** (Claude, D3-D8, about 30 min): `feedback.py` with `FeedbackHistory` and `check_state`. Reasons name the joint, the field and both values, in the style of `gate.py` (`repr` numbers, ASCII units).
+3. **Startup consensus** (Claude, D9, about 15 min): `start_feedback`; align the Inc 5b card of `foundation.md` and the `gate.py` docstring. Builder sanity run (not a test): stream a planned 1 rad move on `SimArm`, reading every 20 ms with the clock half a frame period off the grid; it never raises. Then check that each injector gives the result D4-D7 predict. Stop before committing.
+4. **CSV rows and commit** (you, about 10 min): add the two rows to `robot_limits.csv`, each with `source`, `verified_by` and `date`; run `pytest -q -m "not slow and not hardware"`; commit everything with `$env:ALLOW_KNOWN_ANSWERS = "1"`, then `Remove-Item Env:ALLOW_KNOWN_ANSWERS`.
+5. **Tests** (Gemini, about 50 min): `tests/test_feedback.py`, plus additions to `tests/test_limits.py`. Every limit comes from `load_limits()`, moved with `dataclasses.replace` where a case needs it.
+   - **Jump:** a change of exactly `jump_max` passes and one `nextafter` above is bad; the 0.0425 rad J5 incident is bad, in both directions.
+   - **One bad frame:** a warning; `bad_total` 1; the last good angle unchanged; none of its values used (a 125 °C temperature or nonzero flags in that frame raise nothing). The next good frame resets `bad_in_a_row`. Two bad frames in a row on one motor raise `STOP_AND_ALERT`; one each on two motors does not.
+   - **Sequence:** a repeated number is not judged or counted again; a lower number raises.
+   - **Age:** exactly `age_max` passes; one `nextafter` above and inf are stale; NaN, 0 and a negative age are corrupt.
+   - **Temperature:** each of 75, 90 and 125 °C triggers exactly at the level and not 0.1 °C below it. With `parking=True`, 90 °C is a warning and 125 °C still `BACKSTOP`. `fault_flags` 1 raises `STOP_AND_ALERT`.
+   - **Precedence:** 125 °C with a stale motor raises `BACKSTOP` with both reasons; 90 °C with a stale motor raises `STOP_AND_ALERT`; every reason is listed.
+   - **`start_feedback`:** three agreeing frames pass and the history starts from the latest. Two distinct frames, one of them read twice, raise. A span exactly at `jump_max` passes and one `nextafter` above raises. One bad frame raises, and so does a motor that never reported.
+   - **Types and immutability:** the `TypeError` and `ValueError` cases above; inputs unchanged; returned arrays read-only; the checks of a direct `FeedbackHistory` construction.
+   - **With `SimArm`:** a streamed planned move never raises and `bad_total` stays 0. Each injector gives its result: `inject_implausible` with count 1 gives one warning and with count 2 `STOP_AND_ALERT`; `set_feedback_paused` goes stale once the age passes `age_max`; `set_temperature_c` at 90 °C gives `SAFE_PARK`; `set_fault_flags` gives `STOP_AND_ALERT`. The drill clock starts half a frame period off the grid (step 07 re-review, MINOR 3).
+   - **`test_limits.py`:** the two rows load as `int`; a non-whole value, a wrong unit, `bad_in_a_row_max` = −1 and `startup_readings_min` = 1 are each refused.
+
+**How we prove it works:** `pytest tests/test_feedback.py tests/test_limits.py -q` passes; `pytest -q -m "not slow and not hardware"` passes with the previous 677 tests plus the new ones (2 skipped as before); `ruff check .` and `ruff format --check .` are clean; pre-commit passes on the staged files.
+
+## 5. Science-Critical
+Yes. This code decides when the arm stops on bad feedback, and when torque is cut at 125 °C. A wrong comparison or class would either stop correct moves or let a stale or overheating arm keep moving. Branch `sci-foundation`.
+
+**Pre-check** (sci- only, filled by Gemini with sci-review sub-plan mode): date, PASS or FIX FIRST, findings table.
+
+## 6. Risks
+- **Silent wrong answers:** a bound off by one comparison (> against ≥), or a bad frame whose values are used anyway. The boundary tests pin each comparison, and the bad-frame test puts 125 °C into a bad frame.
+- **No speed watch until 5c:** a fall that moves less than `jump_max` per frame (1.25 rad/s at 50 Hz) passes `check_state`, and only 8a's tracking check catches it. 5c must be `DONE` before Gate 2.
+- **A motor whose every frame is bad goes without a temperature watch** (D4). Two bad frames in a row already stop motion and alert you, and you are present for every M1 session.
+- **One false high temperature on an otherwise good frame** acts at once (D6); at 125 °C it cuts torque.
+- **A raise returns no history** (D7). Callers must keep the history they had; 8a's and 8b's tests check that they do.
+- **For Inc 10** (found while planning, in motorbridge `7aabc98`): before its first frame, motorbridge reports a motor with sequence 0 and age 0 (`motor_abi/src/state_ffi.rs`), not the contract's −1 and inf; the RobStride fault code holds only the six fault bits, with the mode in a separate status code; the sequence number is a u64 that saturates and never wraps. Inc 10 must map these.
+- **Stop conditions:** a test needs a value that is not in the CSV; a `SimArm` injector does not produce the reading D4-D6 assume.
+
+## 7. Questions for Claude
+
+## 8. Review brief
+Gemini: build one Lavish page from this whole sub-plan so that you, the human, can understand and judge it, not only the questions below. Cover:
+1. the goal and why it matters;
+2. how it works, with a diagram of the parts and the flow: one reading going through D4-D7 to a new history, a warning or a raise, and where 8a and 8b call it;
+3. each step: what changes, who builds it, how we prove it works;
+4. the design choices and the alternatives rejected (D1-D10);
+5. the risks, especially what could silently give a wrong answer;
+6. the reference values you must supply: the two count rows of D10;
+7. Claude's open questions, as one section among the others:
+   - D6: is "at 90 °C" read as ≥ 90.0, and is one good frame enough to act on a temperature level?
+   - D8: the `parking` keyword for the safe-park move.
+   - D10: do the two counts go in the CSV or stay as private constants, and are the row names right?
+   - Question 11 of `../foundation.md` section 1, the settle timeout for Inc 8a, which you asked to decide on this page. Show its context (the simulator result, the hardware estimate and its limits, the cost of a value that is too short or too long) and its options.
+
+Plain language, with technical terms kept and explained. Write your decisions into "Review notes" at the end of this file, numbered R1, R2, ..., each with its round and date.

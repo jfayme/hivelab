@@ -2,12 +2,13 @@
 
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-17
-- **Overall progress:** 8 / 16 increments complete (50%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 7′ `DONE` 2026-12-17 (`9e8a736`, tests `5da8d3e`); its sci-review SAFE TO MERGE, wording follow-up done, awaiting your phase 8 diff review. Next: the Inc 8a sub-plan. Inc 7 `DONE` and its sci-review re-run SAFE TO MERGE (`8ea3661`, awaiting your phase 8 diff review). Inc 6 `DONE` and its sci-review SAFE TO MERGE. Inc 5b waits for the `feedback,speed_max` value.
+- **Overall progress:** 8 / 17 increments complete (47%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
+- **Current focus:** Inc 5b `PLANNED` 2026-12-17: `move_joints` (Inc 8a) calls `check_state`, so you chose to build 5b first, without the speed watch, which moved to 5c. Next: Gemini's pre-check of the 5b sub-plan, then its review page (which also carries question 11, the settle timeout for 8a); the Inc 8a sub-plan follows 5b. Inc 7′ `DONE` 2026-12-17 (`9e8a736`, tests `5da8d3e`); its sci-review SAFE TO MERGE, wording follow-up done, awaiting your phase 8 diff review. Inc 7 `DONE` and its sci-review re-run SAFE TO MERGE (`8ea3661`, awaiting your phase 8 diff review). Inc 6 `DONE` and its sci-review SAFE TO MERGE. Inc 5c waits for the `feedback,speed_max` value.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
-- **Open before Inc 5b:** the value of the new `feedback,speed_max` row (question 10, measured-speed threshold: you chose option (b), a separate row, on 2026-12-16, and will add its value to `robot_limits.csv` before 5b). Needed by `check_state` only; 5a does not need it. (`feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`.)
+- **Open before Inc 5c:** the value of the new `feedback,speed_max` row (question 10, measured-speed threshold: you chose option (b), a separate row, on 2026-12-16, and will add its value to `robot_limits.csv` before 5c). Needed by the speed watch only; 5a and 5b do not need it. (`feedback,jump_max` = 0.025 rad + Gate 1 source/date merged into `main` as `6af45ec`.)
+- **Open before Inc 8a:** question 11, the settle timeout (`foundation.md` section 1); you will decide it on the Inc 5b review page.
 
 ## Gate Status
 
@@ -28,7 +29,8 @@
 | 3 | Backend contract | 1 · offline | Claude / Gemini | DONE | [03-backend-contract.md](./03-backend-contract.md) | `46295d0`, `38280a0`, `c7a6431` | `pytest tests/test_backend_contract.py`: 87 passed; fast suite: 117 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 4 | Limits loader | 1 · offline | Claude / Gemini | DONE | [04-limits-loader.md](./04-limits-loader.md) | `7e91db1`, `d6b93e9`, `0094603` | `pytest tests/test_limits.py`: 41 passed; fast suite: 178 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 5a | Safety gate: targets and waypoints | 1 · offline | Claude / Gemini | DONE | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | `bc70f78` (`REFUSED`), `6ff57a5`, `d916699`, `40f42ac` | `pytest tests/test_gate.py`: 50 passed; fast suite: 231 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
-| 5b | Safety gate: feedback checks (`check_state`) | 1 · offline | Claude / Gemini | PENDING (needs the `feedback,speed_max` value) | — | — | — |
+| 5b | Safety gate: feedback checks (`check_state`, startup consensus) | 1 · offline | Claude / Gemini (CSV: you) | PLANNED | [05b-check-state.md](./05b-check-state.md) | — | — |
+| 5c | Safety gate: measured-speed watch | 1 · offline | Claude / Gemini | PENDING (needs the `feedback,speed_max` value) | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | DONE | [06-trajectory.md](./06-trajectory.md) | `042f333`, `dddc671` | `pytest tests/test_trajectory.py`: 29 passed; fast suite: 260 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | DONE (re-review SAFE TO MERGE) | [07-sim-arm.md](./07-sim-arm.md) | `1befe97`, `b380fd1`, `0245494`, `7053256` | `pytest tests/test_sim_arm.py tests/test_backend_contract.py`: 481 passed, 1 skipped; fast suite: 657 passed, 2 skipped; `ruff` + pre-commit clean |
 | 7′ | Name the limits by space & centralize constants | 1 · offline | Gemini / Claude (CSV: you) | DONE | [07p-limit-space-names.md](./07p-limit-space-names.md) | `9e8a736`, `5da8d3e` | fast suite: 677 passed, 2 skipped; `ruff` + pre-commit clean |
@@ -273,3 +275,14 @@
   - Not findings: the Inc 4, 5a and 6 cards and the CSV `source` texts keep the old names, as D5 says. Note for Inc 10: adding the CAN constants will fail `test_the_module_holds_exactly_the_nine_station_constants` until its list is updated; the Inc 10 sub-plan should say so.
 - **Follow-up (Claude, approved by you on 2026-12-17):** wording only, all four findings. `foundation.md` sections 4, 6 and 11 now say "task-space bounds" or "every radius up to `task_space,reach_max`" (the 0.70 m claim re-checked over 150,000 sampled poses: the highest tool point is 0.73 m or more at every radius band up to 0.5278 m); `AGENTS.md` and ADR-0005 cite Lynch & Park for joint space, task space and workspace only, call arm clearance this project's name, and `AGENTS.md` lists the names that keep no `joint_` prefix; the `gate.py` and `RobotLimits` docstrings and the `test_trajectory.py` comment updated. No code or test logic changed.
 - **Remaining in this step:** your diff review (phase 8), including this follow-up.
+
+### Inc 5b — Safety gate, feedback checks (`PLANNED` · 2026-12-17)
+- **Sub-plan:** [05b-check-state.md](./05b-check-state.md)
+- **Approved:** awaiting approval (after Gemini's pre-check and the review page)
+- **Why now:** asked for the Inc 8a sub-plan, Claude found that `move_joints` calls `check_state`, which did not exist yet (Inc 5b was waiting for the `feedback,speed_max` value). Your decision (2026-12-17): split 5b, build everything except the measured-speed watch now, and move the speed watch to Inc 5c, which is built once the value arrives and before Gate 2.
+- **Open for the review page:** the sub-plan's D6, D8 and D10, and question 11 (the settle timeout for Inc 8a), which you asked to decide there with Gemini.
+- **Notes for the Inc 8a sub-plan:**
+  - The move starts from the last commanded (held) target, not the measured pose. Planning from the measured pose would make the first command jump the motors' target by the gap between the two, unseen by the gate: 0.01 rad at the settle tolerance is a 0.5 rad/s step, above the 0.35 rad/s cap. The tracking check compares the measured pose with the held target instead.
+  - `move_joints` takes the feedback history from the session and returns the updated one; it passes `parking` through for the safe-park move (8b).
+  - Confirm the card's proposal: a waypoint that fails the per-cycle re-check raises `STOP_AND_ALERT`, not `REFUSED`.
+  - Drills start their clock half a frame period off the grid (step 07 re-review, MINOR 3).
