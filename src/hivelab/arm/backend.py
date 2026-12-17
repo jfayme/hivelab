@@ -18,8 +18,29 @@ import numpy as np
 
 N_JOINTS = 6  # joints 1-6 of the B601-RS; the gripper is not part of M1
 
+# RobStride wire-encoding bounds from motorbridge 0.6.1 (refs/code/motorbridge@7aabc98,
+# motor_vendors/robstride/src/motor.rs): RS06 on joints 1-3, RS00 on joints 4-6. These
+# are CAN-packet encoding ceilings, not safety limits (which live in robot_limits.csv);
+# motorbridge clamps silently beyond them, so every backend refuses out-of-range values
+# before they can reach the wire.
+PROTOCOL_Q_MAX_RAD = np.full(N_JOINTS, 4.0 * math.pi, dtype=np.float64)
+PROTOCOL_DQ_MAX_RAD_S = np.array([50.0, 50.0, 50.0, 33.0, 33.0, 33.0], dtype=np.float64)
+PROTOCOL_TAU_MAX_NM = np.array([36.0, 36.0, 36.0, 14.0, 14.0, 14.0], dtype=np.float64)
+for _protocol_bound in (PROTOCOL_Q_MAX_RAD, PROTOCOL_DQ_MAX_RAD_S, PROTOCOL_TAU_MAX_NM):
+    _protocol_bound.flags.writeable = False
+
 _FLOAT_FIELDS = ("q_rad", "torque_nm", "temp_c", "age_s")
 _INT_FIELDS = ("seq", "fault_flags")
+
+
+class ArmBackendError(Exception):
+    """The backend could not read from the bus, enable the motors, or send a command.
+
+    Distinguishes hardware and bus failures (such as a refused enable or an unplugged
+    CAN adapter) from caller logic bugs (``RuntimeError``) and malformed arguments
+    (``TypeError`` or ``ValueError``). On ``stop(TORQUE_OFF)``, this signals that the
+    software could not cut torque and the operator must use the physical E-stop.
+    """
 
 
 def checked_joint_array(name: str, values: object, *, integer: bool = False) -> np.ndarray:
@@ -177,6 +198,10 @@ class ArmBackend(Protocol):
     ``isinstance(backend, ArmBackend)`` checks only that the four methods exist. Each
     backend's own tests check that it keeps every rule below. Only a backend talks to
     the motors, and every command it receives has passed the safety gate first.
+
+    Order of checks in every method: argument errors (``TypeError``, ``ValueError``),
+    then caller state errors (``RuntimeError``), then backend/bus failures
+    (``ArmBackendError``).
     """
 
     def read_state(self) -> JointState:
@@ -186,7 +211,12 @@ class ArmBackend(Protocol):
         ``age_s`` for the gate to judge (and for ``hivelab mirror`` to show). A motor
         that has never sent a status frame reports ``age_s = inf``; ``q_rad``,
         ``torque_nm`` and ``temp_c`` = NaN; ``seq = -1``; ``fault_flags = 0``. Never an
-        age of 0. Raises only if the backend cannot read at all (bus closed or unreadable).
+        age of 0.
+
+        Raises
+        ------
+        ArmBackendError
+            If the backend cannot read at all (bus closed or unreadable).
         """
 
     def enable(self, tau_ff_nm: np.ndarray) -> None:
@@ -198,7 +228,7 @@ class ArmBackend(Protocol):
         Away from the stacked rest pose, enabling without it would let the arm sag until
         the first command; it is also what ``stop(HOLD)`` holds with before any command,
         and the bring-up sign check passes 0, 50 or 100 % of it. If the backend refuses
-        to enable, it raises and leaves no motor enabled.
+        to enable, it raises ``ArmBackendError`` and leaves no motor enabled.
 
         Parameters
         ----------
@@ -207,11 +237,16 @@ class ArmBackend(Protocol):
 
         Raises
         ------
+        TypeError
+            If ``tau_ff_nm`` holds bool, non-numeric, or unsafe-to-cast values.
+        ValueError
+            If ``tau_ff_nm`` has the wrong shape, a non-finite value, or a magnitude
+            above ``PROTOCOL_TAU_MAX_NM`` (inclusive). Values are never clamped.
         RuntimeError
             If the motors are already enabled.
-        ValueError
-            If ``tau_ff_nm`` has the wrong shape, a non-finite value or a value outside
-            the motor's protocol range. Values are never clamped.
+        ArmBackendError
+            If the backend refuses to enable or cannot reach the bus; no motor is left
+            enabled.
         """
 
     def command_position(
@@ -231,12 +266,17 @@ class ArmBackend(Protocol):
 
         Raises
         ------
+        TypeError
+            If an argument holds bool, non-numeric, or unsafe-to-cast values.
+        ValueError
+            If an argument has the wrong shape, a non-finite value, or a magnitude
+            above ``PROTOCOL_Q_MAX_RAD``, ``PROTOCOL_DQ_MAX_RAD_S``, or
+            ``PROTOCOL_TAU_MAX_NM`` (inclusive). Values are never clamped.
         RuntimeError
             If the motors are not enabled. The call never enables them and is never
             ignored.
-        ValueError
-            If an argument has the wrong shape, a non-finite value or a value outside
-            the motor's protocol range. Values are never clamped.
+        ArmBackendError
+            If the command cannot be sent to the bus.
         """
 
     def stop(self, behaviour: StopBehaviour) -> None:
@@ -245,8 +285,8 @@ class ArmBackend(Protocol):
         - ``HOLD``: the motors stay enabled at the last commanded position, with a zero
           velocity target and the last commanded feed-forward. After ``enable()`` with
           no command yet, that is the enable pose and the enable feed-forward.
-        - ``DAMP``: the position gain is set to 0 and the damping kept, so the arm
-          sinks slowly.
+        - ``DAMP``: the motors stay enabled with position gain set to 0 and damping kept,
+          so the arm sinks slowly; only ``TORQUE_OFF`` switches the motors off.
         - ``TORQUE_OFF``: the motors are switched off; joints 2-3 drop unless the arm
           is folded at rest (accepted 2026-12-14). This is the only way to switch the
           motors off. It is allowed in every state, and sending it twice is harmless.
@@ -260,7 +300,11 @@ class ArmBackend(Protocol):
 
         Raises
         ------
+        TypeError
+            If ``behaviour`` is not a ``StopBehaviour``.
         RuntimeError
             If ``behaviour`` is ``HOLD`` or ``DAMP`` and the motors are not enabled:
             neither ever enables the arm, so the caller knows it is not holding.
+        ArmBackendError
+            If the stop command cannot be sent (on ``TORQUE_OFF``, use the E-stop).
         """
