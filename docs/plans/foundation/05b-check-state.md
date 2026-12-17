@@ -12,6 +12,8 @@
   1. To Gemini (Neon at High): `Pre-check docs/plans/foundation/05b-check-state.md with sci-review (sub-plan mode).`
   2. To Gemini (Hydrogen at High): `Build the review page for docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 1 (page) and its section 8 (Review brief).`
   3. To Claude, after your approval: `Build docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 4. Stop before committing (step 4).`
+
+     3a. Round 2, added 2026-12-17 at your request, best before your step 4 commit (choosing D7a (b) would change `feedback.py`). To Gemini (Hydrogen at High): `Build the round 2 review page for docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 1 (page) and its section 8 (Review brief, round 2). use lavish to Explain to me in clear, simple language (but no simplistic explanation) what will be done in this package and what was the decision. Also, let's discuss the point Gemini raised. Make all of this use language that is beginner-friendly.`
   4. You: the two CSV rows and the commit (step 4).
   5. To Gemini (Hydrogen at High): `Test docs/plans/foundation/05b-check-state.md following plan-roadmap Mode 4 (tests).`
   6. To Gemini (Neon at High): `Run sci-review on step 05b of docs/plans/foundation.md (the step's commits in progress.md).`
@@ -88,7 +90,27 @@ Both functions return the new history and the warnings, one line each. Both rais
 
   The loader requires whole numbers, stores them as `int`, and refuses `bad_in_a_row_max` < 0 and `startup_readings_min` < 2. Your CSV edit and the code land in one commit, as in Inc 7′, because the loader refuses a file with a missing row. Alternative: private named constants in `feedback.py` that cite section 6 and H2. That needs no CSV edit, but bucket 3 of the rule is for mathematical identities and numerical guards, and these counts are neither.
 
-**Out of scope:** the measured-speed watch (5c); what the session does with each class (8b); the tracking-error check (8a).
+**Added 2026-12-17, after the build, for your decision in round 2 (section 8).** D7a is a consequence of D7 found while building. D11 and D12 are built in Inc 8a and 8b; nothing in 5b changes unless you choose D7a (b).
+- **D7a. The warnings of a call that raises.** A raising call returns no history (D7), so its warnings are not returned and its bad frames are not counted. Example: in one call, joint 5 sends a bad frame (a warning) and joint 3 reads 90 °C. The call raises `SAFE_PARK` with the 90 °C reason only; joint 5's bad frame is neither reported nor added to `bad_total`. At 50 Hz the next call usually sees a newer frame, so that bad frame is usually never counted. Safety is not affected: the fault is raised, and nothing uses the bad frame's values.
+  - (a) Keep D7 as built; the run log (D11) records the reading, and its replay recovers the dropped warning and count. Claude's recommendation: no change to 5b, and the log is needed anyway.
+  - (b) Also attach the call's warnings to the error: `SafetyViolation` gains a `warnings` tuple (empty by default), filled by `check_state` and `start_feedback`, so the session logs them at once. About 10 lines in `gate.py` and `feedback.py`, plus tests. The counts stay as in (a).
+- **D11. The run log: record what goes in, and replay what was decided.** `check_state` and `start_feedback` are pure: the same readings, history and limits always give the same warnings, faults and counts, and they read no clock. So a run records its inputs, not its decisions: every `read_state()` result (the startup readings included) and every command sent, with the git commit, the limits file's SHA-256 and its full text. A replay (`hivelab replay <run>`, Inc 8a) runs `start_feedback` and `check_state` again over the recorded readings and rebuilds every decision, including what a raising call drops (D7a). Its test: the replay reproduces the run's event log exactly.
+  - **Three parts per run, in `data/runs/<run_id>/`:** (1) telemetry, every cycle: one row per reading and one per command; (2) events, only on change: a warning when it starts and when it clears, with how many cycles it lasted; each fault with its class and every reason; each session state change; each move's start and end. A motor at 76 °C for an hour gives 2 event rows, not 180,000. (3) The run record: provenance and the final counts (Inc 8a card).
+  - **Writes stay out of the 50 Hz loop.** The loop only puts rows on an in-memory queue; a writer thread stores them. Measured on this laptop (Windows, 2026-12-17; a scratch benchmark of Option A's schema over 30 simulated minutes, random 8-byte values as the worst case): adding one cycle's two rows takes 9 µs (median), but saving to disk once per second took 0.19 ms (median), 17 ms (99th percentile) and 33 ms at worst, longer than one 20 ms cycle. To measure again on the Ubuntu control host in Inc 8a.
+  - **Prior art** (scoping review, 2026-12-17): libfranka keeps the last 50 state/command records in a ring buffer and attaches them to the exception when control fails; ROS 2 records every topic continuously into MCAP files; LeRobot stores datasets as Parquet and keeps the last N seconds of a rollout in memory; wrc writes one JSON line per skill call and keeps its 50 Hz harness violations in memory only; RobInHood writes one text log per session; the "ethical black box" (Winfield and Jirotka, TAROS 2017; draft open standard, arXiv 2205.06564) records sensor, actuator and control-decision data continuously; PUDA (preprint, arXiv 2607.26464) stores commands and responses in SQLite. None writes a text line per control cycle.
+  - **Option A, SQLite (Claude's recommendation).** One file per run, `run.sqlite`, with four tables:
+    - `run`, one row: `run_id`, `started_utc`, `ended_utc`, `end_reason`, `git_commit`, `git_dirty`, `limits_sha256`, `limits_csv` (the file's text), `geometry_sha256`, `urdf_sha256`, `backend` (`sim` or `motorbridge`), `versions` (JSON text).
+    - `readings`, one row per `read_state()`: `cycle`, `read_time_s`, then `q_rad_1` to `q_rad_6`, and likewise `torque_nm_*`, `temp_c_*`, `age_s_*`, `seq_*` and `fault_flags_*` (38 columns).
+    - `commands`, one row per call to the arm: `cycle`, `send_time_s`, `kind` (`enable`, `command`, `stop_hold`, `stop_damp`, `stop_torque_off`), `q_rad_*`, `dq_rad_s_*`, `tau_ff_nm_*` (21 columns; the arrays are empty for the stops).
+    - `events`, one row per event: `cycle`, `read_time_s`, `wall_time_utc`, `kind` (`warning_start`, `warning_end`, `fault`, `state`, `move_start`, `move_end`), `joint`, `fault_class`, `message`, `cycles` (how long a warning lasted).
+
+    The writer commits once per second in WAL mode, so a crash or a power cut leaves a consistent file missing at most the last second. Measured size: 85 MB per hour, 0.85 GB per 10 h, not compressed. Read with Python's built-in `sqlite3`, `pandas.read_sql`, or a desktop viewer such as DB Browser for SQLite. No new dependency (SQLite 3.55 ships with the environment's Python).
+  - **Option B, Parquet.** One folder per run: `run.json` (the same provenance fields); `readings/part-000001.parquet`, `part-000002.parquet`, ... and the same for `commands/`, with the same columns as Option A, one file per minute (3,000 rows); and `events.jsonl`, one JSON line per event, appended and flushed at once (a finished Parquet file cannot take one more row, and events are rare). The writer keeps one minute in memory, writes it under a temporary name and then renames it, so only whole files exist: a crash loses the minute in progress. Shorter files lose less but multiply: 10 s files make 3,600 per 10 h. Parquet stores each column compressed (zstd). Uncompressed it is the same 85 MB per hour; the compressed size depends on sensor noise and is to be measured on Gate 3 data (`pyarrow` is not installed, and simulated data compresses unrealistically well). Read with `pandas.read_parquet("readings/")`, which joins the minute files into one table, or with DuckDB in SQL; reading one column over 10 h reads only that column. New dependency: `pyarrow`, which LeRobot (WP2) needs anyway.
+  - **Why Claude recommends A.** What matters most in an incident log is the last seconds before a crash: A loses at most 1 s, B up to a minute. A keeps telemetry, events and provenance in one consistent file, with no new dependency, and 0.85 GB per 10 h is no problem for the control host's disk. B's strengths (smaller files, faster reads of one column, LeRobot's format) remain available by exporting a finished run from A to Parquet.
+  - Both options share the three parts, the columns, the writer thread and the replay; only the storage differs.
+- **D12. If the recorder fails** (a change of stop behaviour, so a sci- decision). Before the first `enable()`, the session checks the free disk space against the planned duration (85 MB per hour plus a margin). If a write fails during the run (disk full, an I/O error, or the writer thread dead or further behind than a set limit), the session holds and raises `STOP_AND_ALERT`: the arm never moves unrecorded. Alternative: keep running and warn on the console; not recommended, because a run without its log can be neither investigated nor replayed. You give the margin and the lag limit in the Inc 8a sub-plan.
+
+**Out of scope:** the measured-speed watch (5c); what the session does with each class (8b); the tracking-error check (8a); building the run log (D11, D12: Inc 8a and 8b).
 
 **Edge cases and fail-closed rules.**
 - A motor that has never reported (age inf, sequence −1, NaN values) is both stale and "sequence went backwards"; both reasons are listed.
@@ -136,13 +158,15 @@ Verified every cited limit against `tests/known_answers/robot_limits.csv` (`feed
 - **No speed watch until 5c:** a fall that moves less than `jump_max` per frame (1.25 rad/s at 50 Hz) passes `check_state`, and only 8a's tracking check catches it. 5c must be `DONE` before Gate 2.
 - **A motor whose every frame is bad goes without a temperature watch** (D4). Two bad frames in a row already stop motion and alert you, and you are present for every M1 session.
 - **One false high temperature on an otherwise good frame** acts at once (D6); at 125 °C it cuts torque.
-- **A raise returns no history** (D7). Callers must keep the history they had; 8a's and 8b's tests check that they do.
+- **A raise returns no history** (D7). Callers must keep the history they had; 8a's and 8b's tests check that they do. The raising call's warnings and bad-frame counts are dropped too (D7a); the run log's replay (D11) recovers them.
 - **For Inc 10** (found while planning, in motorbridge `7aabc98`): before its first frame, motorbridge reports a motor with sequence 0 and age 0 (`motor_abi/src/state_ffi.rs`), not the contract's −1 and inf; the RobStride fault code holds only the six fault bits, with the mode in a separate status code; the sequence number is a u64 that saturates and never wraps. Inc 10 must map these.
 - **Stop conditions:** a test needs a value that is not in the CSV; a `SimArm` injector does not produce the reading D4-D6 assume.
 
 ## 7. Questions for Claude
 
 ## 8. Review brief
+
+### Round 1 (2026-12-17, answered in R1-R5)
 Gemini: build one Lavish page from this whole sub-plan so that you, the human, can understand and judge it, not only the questions below. Cover:
 1. the goal and why it matters;
 2. how it works, with a diagram of the parts and the flow: one reading going through D4-D7 to a new history, a warning or a raise, and where 8a and 8b call it;
@@ -158,10 +182,26 @@ Gemini: build one Lavish page from this whole sub-plan so that you, the human, c
 
 Plain language, with technical terms kept and explained. Write your decisions into "Review notes" at the end of this file, numbered R1, R2, ..., each with its round and date.
 
+### Round 2 (added 2026-12-17, at your request)
+Gemini: build a new Lavish page (keep the round 1 page) for you, the human, who is new to robotics software. Your prompt (Handoff, 3a) asks for clear, simple language that is never simplistic, and beginner-friendly throughout: keep each technical term and explain it the first time, with a concrete example. Cover:
+1. **What step 5b does, and what was decided.** The problem (why every reading of the arm is judged before anything uses it); the parts (`FeedbackHistory`, `check_state`, `start_feedback`, the two count rows) and how one reading flows through them, with a diagram; the decisions D1-D10 with your round 1 answers (R1-R5); what was built (`./progress.md`, the Inc 5b build record).
+2. **The point to discuss.** In your prompt, "the point Gemini raised" means D7a, the lost warnings of a call that raises (your choice on 2026-12-17; Claude found it while building). Show the example of D7a as a timeline of a few 20 ms cycles, why it happens, why safety is not affected, and options (a) and (b).
+3. **The run log (D11), the main subject of this round:**
+   - why it records inputs and replays decisions: what a pure function is, with an everyday analogy;
+   - the three parts and what is written when (every cycle, only on change, once per run), with the 76 °C example (2 rows instead of 180,000);
+   - why writes leave the 50 Hz loop (the measured 33 ms worst case against a 20 ms cycle);
+   - Option A and Option B side by side: what the SQLite file looks like (its four tables, their columns, three example rows of `readings` and of `events`); what the Parquet folder looks like (its file tree after 3 minutes, with the same example rows); how each is written; what a crash loses; the size per hour; how you read a run back (a short Python example for each); the new dependency;
+   - a comparison table, Claude's recommendation and the case for the other option;
+   - what similar projects do (D11, prior art).
+4. **The recorder-failure policy (D12).**
+5. **A decision form, with nothing pre-selected:** D7a (a) or (b); D11 Option A or B; D12 as proposed or the alternative; free comments.
+
+Write your answers into "Review notes" as R6, R7, ..., each marked round 2 with its date.
+
 ## Review notes
 
-- **R1 (Round 1, 2026-12-17 — D6):** Approved as written: trigger at ≥ 75 / 90 / 125 °C on 1 good frame; revisit if Gate 3 or Inc 13 logs show spurious hot readings.
-- **R2 (Round 1, 2026-12-17 — D8):** Approved as written: `parking=False` default (fail-closed); `parking=True` downgrades 90 °C to a warning during safe-park while 125 °C and all feedback faults still raise.
-- **R3 (Round 1, 2026-12-17 — D10):** Approved CSV rows with the proposed names: `feedback,bad_in_a_row_max = 1` and `feedback,startup_readings_min = 3` (unit `count`) added by you to `tests/known_answers/robot_limits.csv` in the atomic Step 4 commit.
-- **R4 (Round 1, 2026-12-17 — Question 11, settle timeout for Inc 8a):** Option (a) chosen — add new provisional CSV row `settle,timeout_s` (raises `STOP_AND_ALERT` if not settled; re-checked in Inc 13). Numeric value in seconds was left blank on the form (not invented here; human to confirm the value, e.g. Claude's recommended ~2.0 s, before Inc 8a).
-- **R5 (Round 1, 2026-12-17 — Approval):** Approved D1–D10 and all four `sci-review` pre-check minor notes (`b74634c`); ready for Claude to build Step 5b and stop before committing (Step 4).
+- **R1 (Round 1, 2026-12-17 — D6):** Approved as written: trigger at ≥ 75 / 90 / 125 °C on 1 good frame; revisit if Gate 3 or Inc 13 logs show spurious hot readings. *Applied: built as written (`_judge_levels` in `feedback.py`).*
+- **R2 (Round 1, 2026-12-17 — D8):** Approved as written: `parking=False` default (fail-closed); `parking=True` downgrades 90 °C to a warning during safe-park while 125 °C and all feedback faults still raise. *Applied: built as written.*
+- **R3 (Round 1, 2026-12-17 — D10):** Approved CSV rows with the proposed names: `feedback,bad_in_a_row_max = 1` and `feedback,startup_readings_min = 3` (unit `count`) added by you to `tests/known_answers/robot_limits.csv` in the atomic Step 4 commit. *Applied: the loader reads both rows (build, step 1); the two CSV rows are your Step 4.*
+- **R4 (Round 1, 2026-12-17 — Question 11, settle timeout for Inc 8a):** Option (a) chosen — add new provisional CSV row `settle,timeout_s` (raises `STOP_AND_ALERT` if not settled; re-checked in Inc 13). Numeric value in seconds was left blank on the form (not invented here; human to confirm the value, e.g. Claude's recommended ~2.0 s, before Inc 8a). *Applied: recorded under "Open before Inc 8a" in `./progress.md` (`c12d063`); the row is added with Inc 8a.*
+- **R5 (Round 1, 2026-12-17 — Approval):** Approved D1–D10 and all four `sci-review` pre-check minor notes (`b74634c`); ready for Claude to build Step 5b and stop before committing (Step 4). *Applied: approval recorded in `./progress.md` (`c12d063`); built with the four notes, not committed (build record in `./progress.md`).*
