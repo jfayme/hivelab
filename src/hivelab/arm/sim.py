@@ -41,7 +41,7 @@ from hivelab.arm.backend import (
     ArmBackendError,
     JointState,
     StopBehaviour,
-    checked_joint_array,
+    checked_protocol_array,
 )
 
 
@@ -79,22 +79,6 @@ def _checked_joint_index(joint: object) -> int:
     if not 1 <= number <= N_JOINTS:
         raise ValueError(f"joint must be between 1 and {N_JOINTS}, got {number}")
     return number - 1
-
-
-def _checked_command_array(
-    name: str, values: object, protocol_max: np.ndarray, unit: str
-) -> np.ndarray:
-    """Validate a finite (6,) float64 command array against inclusive wire-encoding bounds."""
-    array = checked_joint_array(name, values)
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must be finite, got {array}")
-    for idx in range(N_JOINTS):
-        if abs(array[idx]) > protocol_max[idx]:
-            raise ValueError(
-                f"{name}[joint{idx + 1}] {array[idx]!r} {unit} exceeds protocol bound "
-                f"{protocol_max[idx]!r} {unit}"
-            )
-    return array
 
 
 class ManualClock:
@@ -206,7 +190,7 @@ class SimArm:
         initial_q = (
             np.zeros(N_JOINTS, dtype=np.float64)
             if q_rad is None
-            else _checked_command_array("q_rad", q_rad, PROTOCOL_Q_MAX_RAD, "rad")
+            else checked_protocol_array("q_rad", q_rad, PROTOCOL_Q_MAX_RAD, "rad")
         )
         tau_s = _checked_real("time_constant_s", time_constant_s)
         if tau_s <= 0.0:
@@ -228,13 +212,14 @@ class SimArm:
         self._frame_period_s = period_s
         self._latency_s = lat_s
 
-        # Simulated mechanical state: _tracking is True while enabled and actively
-        # pulling toward _target_q_rad; DAMP keeps _enabled True but clears _tracking.
+        # Simulated mechanical state: while enabled and not damped, unjammed joints
+        # relax toward _target_q_rad. DAMP keeps _enabled True, freezes motion, and can
+        # only be exited via stop(TORQUE_OFF).
         self._true_q_rad = initial_q.copy()
         self._target_q_rad = initial_q.copy()
         self._target_tau_ff_nm = np.zeros(N_JOINTS, dtype=np.float64)
         self._enabled = False
-        self._tracking = False
+        self._damped = False
 
         # Per-motor fault state and status-frame pipeline (in-flight buffer preserves
         # causal latency so commands between t_sample and t_arrive never rewrite history).
@@ -263,7 +248,7 @@ class SimArm:
 
     def _integrate_lag(self, dt_s: float) -> None:
         """Advance unjammed joints along the exact first-order lag over ``dt_s`` s."""
-        if dt_s <= 0.0 or not (self._enabled and self._tracking):
+        if dt_s <= 0.0 or not self._enabled or self._damped:
             return
         decay = math.exp(-dt_s / self._time_constant_s)
         free = ~self._jammed
@@ -333,7 +318,7 @@ class SimArm:
             self._sim_time_s = t_sample
 
             arrive_s = t_sample + self._latency_s
-            reporting_torque = self._enabled and self._tracking
+            reporting_torque = self._enabled and not self._damped
             for idx in range(N_JOINTS):
                 if self._paused[idx]:
                     continue
@@ -398,25 +383,49 @@ class SimArm:
             read_time_s=now_s,
         )
 
-    def enable(self, tau_ff_nm: np.ndarray) -> None:
-        """Enable all six motors, holding the simulated ``true_q_rad`` with ``tau_ff_nm``.
+    def _latest_measured_pose(self) -> np.ndarray:
+        """Return the latest delivered (6,) measured pose, or raise ``ArmBackendError``."""
+        measured_q = np.empty(N_JOINTS, dtype=np.float64)
+        for idx, frame in enumerate(self._delivered):
+            if frame is None:
+                raise ArmBackendError(
+                    f"cannot enable: joint{idx + 1} has not delivered a status frame yet"
+                )
+            if not math.isfinite(frame.q_rad):
+                raise ArmBackendError(
+                    f"cannot enable: joint{idx + 1} latest measured angle is non-finite "
+                    f"({frame.q_rad!r} rad)"
+                )
+            bound = float(PROTOCOL_Q_MAX_RAD[idx])
+            if abs(frame.q_rad) > bound:
+                raise ArmBackendError(
+                    f"cannot enable: joint{idx + 1} latest measured angle {frame.q_rad!r} rad "
+                    f"exceeds protocol bound {bound!r} rad"
+                )
+            measured_q[idx] = frame.q_rad
+        return measured_q
 
-        Holding ``true_q_rad`` at enable time avoids holding NaN if enabled at ``t0``
-        before Frame 0 arrives or during an injected implausible reading.
+    def enable(self, tau_ff_nm: np.ndarray) -> None:
+        """Enable all six motors, holding the latest delivered measured pose with ``tau_ff_nm``.
+
+        Raises ``ArmBackendError`` if any motor has not yet delivered a valid finite
+        angle within ``PROTOCOL_Q_MAX_RAD``, matching real hardware that has no valid
+        pose to hold before frames arrive. Freshness checks remain the caller's job.
         """
-        tau_ff = _checked_command_array("tau_ff_nm", tau_ff_nm, PROTOCOL_TAU_MAX_NM, "N*m")
+        tau_ff = checked_protocol_array("tau_ff_nm", tau_ff_nm, PROTOCOL_TAU_MAX_NM, "N*m")
         now_s = self._advance_to_now()
         if self._enabled:
             raise RuntimeError("motors are already enabled")
         if self._bus_lost:
             raise ArmBackendError("bus lost: cannot enable motors")
+        measured_q = self._latest_measured_pose()
         if self._refuse_next_enable:
             self._refuse_next_enable = False
             raise ArmBackendError("enable refused by simulated backend")
 
         self._enabled = True
-        self._tracking = True
-        self._target_q_rad = self._true_q_rad.copy()
+        self._damped = False
+        self._target_q_rad = measured_q.copy()
         self._target_tau_ff_nm = tau_ff.copy()
         self._command_log.append(
             SimCommand(
@@ -433,16 +442,17 @@ class SimArm:
         self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
     ) -> None:
         """Send one 50 Hz target angle, velocity, and feed-forward torque command."""
-        q = _checked_command_array("q_rad", q_rad, PROTOCOL_Q_MAX_RAD, "rad")
-        dq = _checked_command_array("dq_rad_s", dq_rad_s, PROTOCOL_DQ_MAX_RAD_S, "rad/s")
-        tau_ff = _checked_command_array("tau_ff_nm", tau_ff_nm, PROTOCOL_TAU_MAX_NM, "N*m")
+        q = checked_protocol_array("q_rad", q_rad, PROTOCOL_Q_MAX_RAD, "rad")
+        dq = checked_protocol_array("dq_rad_s", dq_rad_s, PROTOCOL_DQ_MAX_RAD_S, "rad/s")
+        tau_ff = checked_protocol_array("tau_ff_nm", tau_ff_nm, PROTOCOL_TAU_MAX_NM, "N*m")
         now_s = self._advance_to_now()
         if not self._enabled:
             raise RuntimeError("motors are not enabled")
+        if self._damped:
+            raise RuntimeError("motors are in DAMP; call stop(TORQUE_OFF) first")
         if self._bus_lost:
             raise ArmBackendError("bus lost: cannot send command")
 
-        self._tracking = True
         self._target_q_rad = q.copy()
         self._target_tau_ff_nm = tau_ff.copy()
         self._command_log.append(
@@ -459,27 +469,60 @@ class SimArm:
     def stop(self, behaviour: StopBehaviour) -> None:
         """Stop motion with ``HOLD``, ``DAMP``, or ``TORQUE_OFF``.
 
-        - ``HOLD`` keeps the last commanded pose and feed-forward (or the frozen pose
-          with zero feed-forward if called after ``DAMP``) with zero velocity.
-        - ``DAMP`` keeps ``is_enabled == True`` (only ``TORQUE_OFF`` disables), clears
-          reported torque to 0, and freezes ``true_q_rad`` (D7: no gravity model).
+        - ``HOLD`` keeps the last commanded pose and feed-forward (or the enable pose
+          and feed-forward before any command) with zero velocity. Raises
+          ``RuntimeError`` if disabled or in ``DAMP``.
+        - ``DAMP`` keeps ``is_enabled == True``, clears reported torque to 0, and
+          freezes ``true_q_rad`` (D7: no gravity model). Only ``TORQUE_OFF`` leaves
+          ``DAMP``; calling ``stop(DAMP)`` again while already in ``DAMP`` is a
+          harmless no-op.
         - ``TORQUE_OFF`` disables the motors in any state and freezes ``true_q_rad``.
+          If the clock fails while the bus is intact, torque is still cut before the
+          clock error is re-raised.
         """
         if not isinstance(behaviour, StopBehaviour):
             raise TypeError(f"behaviour must be a StopBehaviour, got {behaviour!r}")
+
+        if behaviour is StopBehaviour.TORQUE_OFF:
+            # Advance physics and frames up to now on a healthy clock so frame history
+            # is exact. If the clock fails while the bus is intact, still cut torque
+            # before re-raising so a bad clock can never leave motors enabled.
+            try:
+                now_s = self._advance_to_now()
+            except Exception:
+                if not self._bus_lost:
+                    self._enabled = False
+                    self._damped = False
+                    self._target_tau_ff_nm = np.zeros(N_JOINTS, dtype=np.float64)
+                raise
+            if self._bus_lost:
+                raise ArmBackendError("bus lost: cannot send stop(torque_off)")
+            self._enabled = False
+            self._damped = False
+            self._target_tau_ff_nm = np.zeros(N_JOINTS, dtype=np.float64)
+            self._command_log.append(
+                SimCommand(
+                    time_s=now_s,
+                    kind="stop",
+                    q_rad=None,
+                    dq_rad_s=None,
+                    tau_ff_nm=None,
+                    behaviour=StopBehaviour.TORQUE_OFF,
+                )
+            )
+            return
+
         now_s = self._advance_to_now()
-        if behaviour in (StopBehaviour.HOLD, StopBehaviour.DAMP) and not self._enabled:
+        if not self._enabled:
             raise RuntimeError(f"cannot stop({behaviour.value}) while motors are disabled")
+        if behaviour is StopBehaviour.HOLD and self._damped:
+            raise RuntimeError(
+                "cannot stop(hold) while motors are in DAMP; call stop(TORQUE_OFF) first"
+            )
         if self._bus_lost:
             raise ArmBackendError(f"bus lost: cannot send stop({behaviour.value})")
 
         if behaviour is StopBehaviour.HOLD:
-            # After DAMP, position gain and feed-forward were cleared, so re-entering
-            # HOLD freezes right where the arm stopped without jumping to an old target.
-            if not self._tracking:
-                self._target_q_rad = self._true_q_rad.copy()
-                self._target_tau_ff_nm = np.zeros(N_JOINTS, dtype=np.float64)
-            self._tracking = True
             self._command_log.append(
                 SimCommand(
                     time_s=now_s,
@@ -490,8 +533,8 @@ class SimArm:
                     behaviour=StopBehaviour.HOLD,
                 )
             )
-        elif behaviour is StopBehaviour.DAMP:
-            self._tracking = False
+        else:  # StopBehaviour.DAMP
+            self._damped = True
             self._target_tau_ff_nm = np.zeros(N_JOINTS, dtype=np.float64)
             self._command_log.append(
                 SimCommand(
@@ -501,20 +544,6 @@ class SimArm:
                     dq_rad_s=None,
                     tau_ff_nm=None,
                     behaviour=StopBehaviour.DAMP,
-                )
-            )
-        else:  # StopBehaviour.TORQUE_OFF
-            self._enabled = False
-            self._tracking = False
-            self._target_tau_ff_nm = np.zeros(N_JOINTS, dtype=np.float64)
-            self._command_log.append(
-                SimCommand(
-                    time_s=now_s,
-                    kind="stop",
-                    q_rad=None,
-                    dq_rad_s=None,
-                    tau_ff_nm=None,
-                    behaviour=StopBehaviour.TORQUE_OFF,
                 )
             )
 

@@ -88,6 +88,55 @@ def checked_joint_array(name: str, values: object, *, integer: bool = False) -> 
     return array.astype(np.int64 if integer else np.float64, casting="safe")
 
 
+def checked_protocol_array(
+    name: str, values: object, protocol_max: np.ndarray, unit: str
+) -> np.ndarray:
+    """Return a finite (6,) float64 copy checked against inclusive wire-encoding bounds.
+
+    Shared by every backend (``SimArm`` and ``MotorBridgeArm``) so wire-encoding checks
+    never drift apart. Values above ``protocol_max`` are refused, never clamped.
+
+    Parameters
+    ----------
+    name : str
+        Name of the argument, for the error message.
+    values : array_like
+        Six values, joints 1-6: integers or floats, finite, within ``[-bound, +bound]``.
+    protocol_max : np.ndarray
+        Positive finite per-joint wire-encoding ceiling (shape (6,)), such as
+        ``PROTOCOL_Q_MAX_RAD``, ``PROTOCOL_DQ_MAX_RAD_S``, or ``PROTOCOL_TAU_MAX_NM``.
+    unit : str
+        ASCII unit string for error messages (for example ``"rad"``, ``"rad/s"``, ``"N*m"``).
+
+    Raises
+    ------
+    TypeError
+        If ``values`` or ``protocol_max`` fails ``checked_joint_array`` type checks, or
+        ``unit`` is not a string.
+    ValueError
+        If ``values`` has the wrong shape, a non-finite entry, or any entry with
+        ``abs(value) > protocol_max[i]``, or if ``protocol_max`` is invalid.
+    """
+    if not isinstance(unit, str):
+        raise TypeError(f"unit must be a str, got {unit!r}")
+    bounds = checked_joint_array("protocol_max", protocol_max)
+    if not np.all(np.isfinite(bounds)) or np.any(bounds <= 0.0):
+        raise ValueError(f"protocol_max must hold finite positive values, got {bounds}")
+
+    array = checked_joint_array(name, values)
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must be finite, got {array}")
+
+    for idx in range(N_JOINTS):
+        value = float(array[idx])
+        bound = float(bounds[idx])
+        if abs(value) > bound:
+            raise ValueError(
+                f"{name}[joint{idx + 1}] {value!r} {unit} exceeds protocol bound {bound!r} {unit}"
+            )
+    return array
+
+
 @dataclass(frozen=True, eq=False)
 class JointState:
     """One reading of the six arm motors, taken at host time ``read_time_s``.
@@ -220,15 +269,19 @@ class ArmBackend(Protocol):
         """
 
     def enable(self, tau_ff_nm: np.ndarray) -> None:
-        """Switch the motors on without a jump, holding the measured pose.
+        """Switch the motors on without a jump, holding the latest delivered measured pose.
 
-        The first target is the measured pose, sent with ``tau_ff_nm``: the gravity
-        torque at that pose, computed by the caller with ``hivelab.robot.model`` and
-        checked against ``gravity_ff_max`` by the safety gate. The backend has no model.
-        Away from the stacked rest pose, enabling without it would let the arm sag until
-        the first command; it is also what ``stop(HOLD)`` holds with before any command,
-        and the bring-up sign check passes 0, 50 or 100 % of it. If the backend refuses
-        to enable, it raises ``ArmBackendError`` and leaves no motor enabled.
+        The first target is the latest delivered measured pose, sent with ``tau_ff_nm``:
+        the gravity torque at that pose, computed by the caller with
+        ``hivelab.robot.model`` and checked against ``gravity_ff_max`` by the safety
+        gate. The backend has no model and no safety limits. Away from the stacked rest
+        pose, enabling without ``tau_ff_nm`` would let the arm sag until the first
+        command; it is also what ``stop(HOLD)`` holds with before any command, and the
+        bring-up sign check passes 0, 50 or 100 % of it. If any motor has not delivered
+        a valid finite pose within ``PROTOCOL_Q_MAX_RAD``, or the backend refuses to
+        enable, it raises ``ArmBackendError`` and leaves no motor enabled. Checking
+        whether delivered frames are fresh enough is the caller's job (safety gate and
+        3-sample startup consensus), not the backend's.
 
         Parameters
         ----------
@@ -243,10 +296,11 @@ class ArmBackend(Protocol):
             If ``tau_ff_nm`` has the wrong shape, a non-finite value, or a magnitude
             above ``PROTOCOL_TAU_MAX_NM`` (inclusive). Values are never clamped.
         RuntimeError
-            If the motors are already enabled.
+            If the motors are already enabled (including while in ``DAMP``).
         ArmBackendError
-            If the backend refuses to enable or cannot reach the bus; no motor is left
-            enabled.
+            If the backend refuses to enable, cannot reach the bus, or lacks a valid
+            finite delivered angle within ``PROTOCOL_Q_MAX_RAD`` for any motor; no motor
+            is left enabled.
         """
 
     def command_position(
@@ -273,8 +327,9 @@ class ArmBackend(Protocol):
             above ``PROTOCOL_Q_MAX_RAD``, ``PROTOCOL_DQ_MAX_RAD_S``, or
             ``PROTOCOL_TAU_MAX_NM`` (inclusive). Values are never clamped.
         RuntimeError
-            If the motors are not enabled. The call never enables them and is never
-            ignored.
+            If the motors are not enabled, or are in ``DAMP`` (only
+            ``stop(TORQUE_OFF)`` leaves ``DAMP``). The call never enables the motors or
+            leaves ``DAMP`` and is never ignored.
         ArmBackendError
             If the command cannot be sent to the bus.
         """
@@ -284,14 +339,19 @@ class ArmBackend(Protocol):
 
         - ``HOLD``: the motors stay enabled at the last commanded position, with a zero
           velocity target and the last commanded feed-forward. After ``enable()`` with
-          no command yet, that is the enable pose and the enable feed-forward.
+          no command yet, that is the enable pose and the enable feed-forward. Raises
+          ``RuntimeError`` if the motors are disabled or in ``DAMP``.
         - ``DAMP``: the motors stay enabled with position gain set to 0 and damping kept,
-          so the arm sinks slowly; only ``TORQUE_OFF`` switches the motors off.
+          so the arm sinks slowly. Only ``TORQUE_OFF`` leaves ``DAMP`` and switches the
+          motors off; calling ``stop(HOLD)`` or ``command_position()`` while in ``DAMP``
+          raises ``RuntimeError``. Calling ``stop(DAMP)`` again while already in
+          ``DAMP`` is a harmless no-op.
         - ``TORQUE_OFF``: the motors are switched off; joints 2-3 drop unless the arm
-          is folded at rest (accepted 2026-12-14). This is the only way to switch the
-          motors off. It is allowed in every state, and sending it twice is harmless.
-          It raises only if the command cannot be sent, so the caller knows to use the
-          E-stop.
+          is folded at rest (accepted 2026-12-14). This is the only way to leave
+          ``DAMP`` or switch the motors off. It is allowed in every state, sending it
+          twice is harmless, and on hardware it disables motors on the bus before any
+          clock or logging bookkeeping. It raises only if the command cannot be sent, so
+          the caller knows to use the E-stop.
 
         Parameters
         ----------
@@ -303,8 +363,9 @@ class ArmBackend(Protocol):
         TypeError
             If ``behaviour`` is not a ``StopBehaviour``.
         RuntimeError
-            If ``behaviour`` is ``HOLD`` or ``DAMP`` and the motors are not enabled:
-            neither ever enables the arm, so the caller knows it is not holding.
+            If ``behaviour`` is ``HOLD`` or ``DAMP`` and the motors are not enabled, or
+            if ``behaviour`` is ``HOLD`` and the motors are in ``DAMP``: neither ever
+            enables the arm or snaps back after ``DAMP``.
         ArmBackendError
             If the stop command cannot be sent (on ``TORQUE_OFF``, use the E-stop).
         """
