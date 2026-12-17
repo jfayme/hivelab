@@ -9,7 +9,8 @@ the history and returns the next one, which the caller passes back in (D3). Inc 
 
 Per motor, a status frame is judged once, when its sequence number advances (D4). Its
 frame time (``read_time_s - age_s``) must be later than the last good frame's (sub-plan
-05c, D4). It is bad if a value is NaN or infinite, if its angle is more than
+05c, D4); a corrupt age (NaN, inf, 0 or negative) gives no frame time, so neither that
+check nor the speed is made. It is bad if a value is NaN or infinite, if its angle is more than
 ``feedback_jump_max_rad`` from the last good angle, or if its measured speed, that change
 over the time between the two frame times, is above ``feedback_speed_max_rad_s`` (05c,
 D2, D3). A bad frame is counted and none of its values is used, because they all arrive
@@ -259,7 +260,8 @@ def check_state(
 
     for k in range(N_JOINTS):
         joint = JOINT_NAMES[k]
-        age_problem = _age_problem(joint, float(state.age_s[k]), limits)
+        age_s = float(state.age_s[k])
+        age_problem = _age_problem(joint, age_s, limits)
         if age_problem is not None:
             faults.append((FaultClass.STOP_AND_ALERT, age_problem))
 
@@ -285,11 +287,14 @@ def check_state(
         # the order they arrive, so a newer frame with an earlier or equal frame time means
         # the backend or its clock is broken, as when the number goes backwards (05c D4).
         # It is not judged further, so the speed below never divides by a zero or negative
-        # interval. A NaN or infinite age gives a non-finite frame time; the age check has
-        # already raised for it, and its speed is not computed.
-        frame_time = float(state.read_time_s) - float(state.age_s[k])
+        # interval. The frame time is known only from a finite, positive age. Any other
+        # age (NaN, inf, 0 or negative) is already a fault above, and its frame time would
+        # be meaningless: an age of -0.5 s puts the frame in the future. Neither this check
+        # nor the speed uses it, so a corrupt age adds no second reason built on it.
+        frame_time = float(state.read_time_s) - age_s
+        frame_time_known = math.isfinite(age_s) and age_s > 0
         good_time = float(last_good_time[k])
-        if math.isfinite(frame_time) and not frame_time > good_time:
+        if frame_time_known and not frame_time > good_time:
             reason = (
                 f"{joint} frame {seq} has frame time {_text(frame_time)} s, not later than "
                 f"the last good frame's {_text(good_time)} s"
@@ -314,7 +319,7 @@ def check_state(
         # Measured speed over the true time since the last good frame (05c D2): a skipped
         # or bad frame widens the interval instead of inflating the speed. For example,
         # after one lost reply, the change over 40 ms is divided by 40 ms, not 20 ms.
-        if math.isfinite(q) and math.isfinite(frame_time):
+        if math.isfinite(q) and frame_time_known:
             interval = frame_time - good_time
             speed = jump / interval
             if speed > limits.feedback_speed_max_rad_s:
