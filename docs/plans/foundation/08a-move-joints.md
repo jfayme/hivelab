@@ -246,3 +246,12 @@ Verified all cited existing limits against `tests/known_answers/robot_limits.csv
 - **Stop conditions:** a test needs a value that is not in the CSV; a `SimArm` injector cannot produce a case of D4-D6.
 
 ## 7. Questions for Claude
+
+## Review notes
+
+- **R1 (2026-12-17 — `settle,timeout_s`):** Approved **2.0 s** (provisional, unit `s`, re-checked at Inc 13; added in Step A3 CSV edit).
+- **R2 (2026-12-17 — `runlog,writer_lag_max`):** Approved **2.0 s** (provisional, unit `s`, strictly above `RUNLOG_COMMIT_PERIOD_S = 1.0 s`, re-measured on Ubuntu; added in Step A3 CSV edit).
+- **R3 (2026-12-17 — D6):** Confirmed — a waypoint that fails the mid-move per-cycle `check_waypoint` re-check raises **`STOP_AND_ALERT`** (hold last commanded target and alert), not `REFUSED`.
+- **R4 (2026-12-17 — D7):** Approved — move `hivelab replay <run>` from Inc 8a to **Inc 8b** (where startup consensus readings are recorded).
+- **R5 (2026-12-17 — D8):** **Alternative chosen (floor + planned duration, for Inc 8b):** the session asks for planned hours and checks `5 GB + 85 MB × hours` free on disk before `enable()` (not the 5 GB floor alone).
+- **R6 (2026-12-17 — Approval):** Approved D1–D8 (with the chosen CSV values and D8 floor + planned duration) and all five `sci-review` pre-check minor notes (`08377f4`); ready for Claude to build Part A (stopping before Step A3 CSV commit) and then Part B once Step 5c is `DONE`.

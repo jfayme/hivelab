@@ -104,3 +104,8 @@ Verified all cited existing limits against `tests/known_answers/robot_limits.csv
 - **Stop conditions:** a test needs a value that is not in the CSV; a crafted reading cannot reach a case D2-D4 describe.
 
 ## 7. Questions for Claude
+
+## Review notes
+
+- **R1 (2026-12-17 — D3):** Option (a) chosen — an overspeed frame is counted as a bad frame (1 warning, discarded whole; 2nd bad frame in a row raises `STOP_AND_ALERT`).
+- **R2 (2026-12-17 — Approval):** Approved D1–D5 (with `feedback,speed_max = 0.5 rad/s` added in Step 3 CSV edit) and all three `sci-review` pre-check minor notes (`6d6bb7e`); ready for Claude to build Steps 1–2 and stop before committing (Step 3).
