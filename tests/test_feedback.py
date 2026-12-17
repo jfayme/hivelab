@@ -2,6 +2,7 @@
 
 import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -383,17 +384,39 @@ def test_repeated_seq_is_not_judged_or_counted_again() -> None:
     """An unchanged sequence number does not re-check jump or increment bad counts."""
     limits = load_limits()
     history = _make_history(last_seq=np.full(N_JOINTS, 10))
-    # Even if q_rad differs synthetically, seq == last_seq is treated as no new frame.
+    # Even if q_rad differs synthetically beyond jump_max, seq == last_seq is not judged again.
+    q_far = np.zeros(N_JOINTS, dtype=float)
+    q_far[4] = _J5_INCIDENT_JUMP_RAD
     state = _make_state(
-        q_rad=np.zeros(N_JOINTS, dtype=float),
+        q_rad=q_far,
         age_s=np.full(N_JOINTS, 0.02, dtype=float),
         seq=np.full(N_JOINTS, 10),
         read_time_s=1.01,
     )
-    next_hist, warnings = check_state(state, history, limits)
-    assert warnings == ()
+    next_hist, state_warnings = check_state(state, history, limits)
+    assert state_warnings == ()
     np.testing.assert_array_equal(next_hist.last_seq, history.last_seq)
+    np.testing.assert_array_equal(next_hist.bad_in_a_row, history.bad_in_a_row)
     np.testing.assert_array_equal(next_hist.bad_total, history.bad_total)
+
+
+def test_extreme_finite_jump_emits_no_numpy_warning() -> None:
+    """Extreme finite angles (-1e308 to 1e308 rad) warn as a bad frame with zero Python warnings."""
+    limits = load_limits()
+    history = _make_history(last_good_q_rad=np.full(N_JOINTS, -1e308, dtype=float))
+    state = _make_state(
+        q_rad=np.full(N_JOINTS, 1e308, dtype=float),
+        seq=np.full(N_JOINTS, 11),
+        read_time_s=1.02,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        next_hist, state_warnings = check_state(state, history, limits)
+
+    assert len(state_warnings) == N_JOINTS
+    assert all("feedback_jump_max_rad" in w for w in state_warnings)
+    np.testing.assert_array_equal(next_hist.bad_in_a_row, np.ones(N_JOINTS, dtype=int))
+    np.testing.assert_array_equal(next_hist.bad_total, np.ones(N_JOINTS, dtype=int))
 
 
 def test_repeated_good_frame_with_non_finite_temp_raises() -> None:
@@ -713,6 +736,23 @@ def test_start_feedback_span_exact_limit_passes_and_nextafter_above_raises() -> 
         exc_info.value.reasons
     )
 
+    # Small per-reading steps (0.6x each) whose total span (1.2x) exceeds jump_max must raise.
+    q_mid = np.zeros(N_JOINTS)
+    q_mid[2] = 0.6 * limits.feedback_jump_max_rad
+    q_end = np.zeros(N_JOINTS)
+    q_end[2] = 1.2 * limits.feedback_jump_max_rad
+    readings_drift = [
+        _make_state(q_rad=q_zero, seq=np.full(N_JOINTS, 1), read_time_s=1.00),
+        _make_state(q_rad=q_mid, seq=np.full(N_JOINTS, 2), read_time_s=1.02),
+        _make_state(q_rad=q_end, seq=np.full(N_JOINTS, 3), read_time_s=1.04),
+    ]
+    with pytest.raises(SafetyViolation) as exc_info:
+        start_feedback(readings_drift, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("joint3" in r and "feedback_jump_max_rad" in r for r in exc_info.value.reasons), (
+        exc_info.value.reasons
+    )
+
 
 def test_start_feedback_rejects_any_bad_frame_backwards_seq_or_unreported_motor() -> None:
     """No bad frame, backwards sequence number, or silent motor is allowed at startup."""
@@ -759,7 +799,101 @@ def test_start_feedback_rejects_any_bad_frame_backwards_seq_or_unreported_motor(
     assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
     assert any("joint6" in r and "stale" in r for r in exc_info.value.reasons)
     assert any(
-        "joint6" in r and "feedback_startup_readings_min" in r for r in exc_info.value.reasons
+        "joint6" in r and "sent 0 distinct frame(s)" in r and "feedback_startup_readings_min" in r
+        for r in exc_info.value.reasons
+    )
+
+
+def test_start_feedback_negative_sequence_numbers_are_not_counted() -> None:
+    """Negative seq is treated as no frame received: SafetyViolation, never counted (step 6)."""
+    limits = load_limits()
+
+    # Joint 6 reports -3, -2, -1 with fresh ages and finite values -> STOP_AND_ALERT, 0 frames.
+    def finite_neg_j6(seq_num: int, t: float) -> JointState:
+        seq = np.full(N_JOINTS, 10 + seq_num, dtype=int)
+        seq[5] = seq_num
+        return _make_state(seq=seq, read_time_s=t)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        start_feedback(
+            [finite_neg_j6(-3, 1.00), finite_neg_j6(-2, 1.02), finite_neg_j6(-1, 1.04)],
+            limits,
+        )
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    reasons = exc_info.value.reasons
+    for reading_idx in range(1, 4):
+        assert any(
+            f"reading {reading_idx} of 3" in r and "joint6" in r and "is negative" in r
+            for r in reasons
+        ), reasons
+    assert any(
+        "joint6" in r and "sent 0 distinct frame(s)" in r and "feedback_startup_readings_min" in r
+        for r in reasons
+    ), reasons
+
+    # First reading never reported (-1, inf age, NaN values), then clean seq 0, 1 -> 2 frames.
+    q0 = np.zeros(N_JOINTS)
+    age0 = np.full(N_JOINTS, 0.01)
+    seq0 = np.full(N_JOINTS, 1, dtype=int)
+    q0[5] = math.nan
+    age0[5] = math.inf
+    seq0[5] = -1
+    r1 = _make_state(q_rad=q0, age_s=age0, seq=seq0, read_time_s=1.00)
+
+    seq1 = np.full(N_JOINTS, 2, dtype=int)
+    seq1[5] = 0
+    r2 = _make_state(seq=seq1, read_time_s=1.02)
+
+    seq2 = np.full(N_JOINTS, 3, dtype=int)
+    seq2[5] = 1
+    r3 = _make_state(seq=seq2, read_time_s=1.04)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        start_feedback([r1, r2, r3], limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    reasons_mix = exc_info.value.reasons
+    assert any(
+        "reading 1 of 3" in r and "joint6" in r and "is negative" in r for r in reasons_mix
+    ), reasons_mix
+    assert any(
+        "joint6" in r and "sent 2 distinct frame(s)" in r and "feedback_startup_readings_min" in r
+        for r in reasons_mix
+    ), reasons_mix
+
+
+def test_start_feedback_judges_repeated_frames_every_reading() -> None:
+    """A repeated sequence number inside start_feedback is still checked for NaN and temp."""
+    limits = load_limits()
+
+    # Second copy of seq=2 carries a NaN torque -> STOP_AND_ALERT.
+    bad_torque = np.zeros(N_JOINTS)
+    bad_torque[3] = math.nan
+    readings_nan_repeat = [
+        _make_state(seq=np.full(N_JOINTS, 1), read_time_s=1.00),
+        _make_state(seq=np.full(N_JOINTS, 2), read_time_s=1.02),
+        _make_state(torque_nm=bad_torque, seq=np.full(N_JOINTS, 2), read_time_s=1.03),
+        _make_state(seq=np.full(N_JOINTS, 3), read_time_s=1.04),
+    ]
+    with pytest.raises(SafetyViolation) as exc_info:
+        start_feedback(readings_nan_repeat, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("reading 3 of 4" in r and "joint4" in r for r in exc_info.value.reasons)
+
+    # Second copy of seq=2 carries 125 degC -> BACKSTOP.
+    lethal = np.full(N_JOINTS, 30.0)
+    lethal[3] = limits.motor_temperature_final_c
+    readings_lethal_repeat = [
+        _make_state(seq=np.full(N_JOINTS, 1), read_time_s=1.00),
+        _make_state(seq=np.full(N_JOINTS, 2), read_time_s=1.02),
+        _make_state(temp_c=lethal, seq=np.full(N_JOINTS, 2), read_time_s=1.03),
+        _make_state(seq=np.full(N_JOINTS, 3), read_time_s=1.04),
+    ]
+    with pytest.raises(SafetyViolation) as exc_info:
+        start_feedback(readings_lethal_repeat, limits)
+    assert exc_info.value.fault_class is FaultClass.BACKSTOP
+    assert any(
+        "reading 3 of 4" in r and "joint4" in r and "motor_temperature_final_c" in r
+        for r in exc_info.value.reasons
     )
 
 
@@ -779,6 +913,25 @@ def test_start_feedback_temperature_warnings_and_fault_classes() -> None:
     assert len(warnings) == 1
     assert "joint3" in warnings[0]
     assert "motor_temperature_warn_c" in warnings[0]
+
+    # 75 degC on reading 1 only -> no warning; on reading 3 only -> one warning.
+    readings_warm_first = [
+        _make_state(temp_c=warm, seq=np.full(N_JOINTS, 1), read_time_s=1.00),
+        _make_state(seq=np.full(N_JOINTS, 2), read_time_s=1.02),
+        _make_state(seq=np.full(N_JOINTS, 3), read_time_s=1.04),
+    ]
+    _, warnings_first = start_feedback(readings_warm_first, limits)
+    assert warnings_first == ()
+
+    readings_warm_last = [
+        _make_state(seq=np.full(N_JOINTS, 1), read_time_s=1.00),
+        _make_state(seq=np.full(N_JOINTS, 2), read_time_s=1.02),
+        _make_state(temp_c=warm, seq=np.full(N_JOINTS, 3), read_time_s=1.04),
+    ]
+    _, warnings_last = start_feedback(readings_warm_last, limits)
+    assert len(warnings_last) == 1
+    assert "joint3" in warnings_last[0]
+    assert "motor_temperature_warn_c" in warnings_last[0]
 
     # 90 degC on latest reading -> SAFE_PARK.
     hot = np.full(N_JOINTS, 30.0)
@@ -826,7 +979,7 @@ def test_check_state_and_start_feedback_reject_malformed_calls() -> None:
         with pytest.raises(TypeError):
             check_state(state, history, limits, parking=bad_parking)  # type: ignore[arg-type]
 
-    for bad_readings in ("abc", b"abc", 123, None, [state, "not a state"]):
+    for bad_readings in ("", b"", "abc", b"abc", 123, None, [state, "not a state"]):
         with pytest.raises(TypeError):
             start_feedback(bad_readings, limits)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
