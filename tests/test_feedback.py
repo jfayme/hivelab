@@ -123,7 +123,13 @@ def _startup_sim_arm(
 def test_jump_exact_limit_passes_and_nextafter_above_is_bad(sign: float) -> None:
     """From 0.0 rad (exact subtraction), +-jump_max passes and one ULP above is bad."""
     limits = load_limits()
-    history = _make_history()
+    # The new frame (frame time 1.01 s) comes 1/16 s after the last good one, so even
+    # one ULP above jump_max is a speed below feedback_speed_max_rad_s: only the jump
+    # check decides here (step 05c). Over 20 ms the speed watch would flag it.
+    frame_interval_s = 1 / 16
+    jump_above = math.nextafter(limits.feedback_jump_max_rad, math.inf)
+    assert jump_above / frame_interval_s <= limits.feedback_speed_max_rad_s
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, 1.01 - frame_interval_s))
     exact_jump = sign * limits.feedback_jump_max_rad
 
     # Exact bound must pass with zero warnings and update last_good_q_rad.
@@ -620,7 +626,9 @@ def test_persisting_hot_frame_raises_again_on_unchanged_seq() -> None:
 def test_precedence_backstop_over_stale_lists_both_reasons() -> None:
     """125 degC (BACKSTOP) + stale motor (STOP_AND_ALERT) raises BACKSTOP with both reasons."""
     limits = load_limits()
-    history = _make_history()
+    # The stale frame arrived at 1.02 - 0.15 = 0.87 s; a new frame is always later than
+    # the last good one (step 05c, D4), so that one is set earlier, at 0.85 s.
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, 0.85))
     temps = np.full(N_JOINTS, 30.0, dtype=float)
     temps[2] = limits.motor_temperature_final_c
     ages = np.full(N_JOINTS, 0.01, dtype=float)
@@ -639,7 +647,8 @@ def test_precedence_backstop_over_stale_lists_both_reasons() -> None:
 def test_precedence_stale_over_safe_park_lists_both_reasons() -> None:
     """90 degC (SAFE_PARK) + stale motor (STOP_AND_ALERT) raises STOP_AND_ALERT with both."""
     limits = load_limits()
-    history = _make_history()
+    # As above: the stale frame (0.87 s) must be later than the last good one (05c D4).
+    history = _make_history(last_good_frame_time_s=np.full(N_JOINTS, 0.85))
     temps = np.full(N_JOINTS, 30.0, dtype=float)
     temps[2] = limits.motor_temperature_park_and_cool_c
     ages = np.full(N_JOINTS, 0.01, dtype=float)

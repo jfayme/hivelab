@@ -59,6 +59,7 @@ _SCALAR_ROWS = {
     ("tracking", "grace_s"): ("tracking_grace_s", "s"),
     ("feedback", "age_max"): ("feedback_age_max_s", "s"),
     ("feedback", "jump_max"): ("feedback_jump_max_rad", "rad"),
+    ("feedback", "speed_max"): ("feedback_speed_max_rad_s", "rad/s"),
     ("motor", "temperature_warn"): ("motor_temperature_warn_c", "degC"),
     ("motor", "temperature_park_and_cool"): ("motor_temperature_park_and_cool_c", "degC"),
     ("motor", "temperature_final"): ("motor_temperature_final_c", "degC"),
@@ -114,6 +115,7 @@ _POSITIVE_FIELDS = (
     "tracking_grace_s",
     "feedback_age_max_s",
     "feedback_jump_max_rad",
+    "feedback_speed_max_rad_s",
 )
 
 # The temperature ladder, lowest first; out of order, a stage would be skipped.
@@ -180,6 +182,7 @@ class RobotLimits:
     tracking_grace_s: float
     feedback_age_max_s: float
     feedback_jump_max_rad: float
+    feedback_speed_max_rad_s: float
     feedback_bad_in_a_row_max: int  # bad readings in a row a motor may send; one more stops
     feedback_startup_readings_min: int  # distinct readings the startup consensus needs
     motor_temperature_warn_c: float
@@ -285,6 +288,17 @@ class RobotLimits:
                 f"settle_joint_error_max_rad {settle} is not below "
                 f"tracking_joint_error_max_rad {tracking}"
             )
+
+        # The planner runs the binding joint at exactly its speed cap, so a speed watch at
+        # or below any joint's cap would stop correct moves (sub-plan 05c, D1).
+        speed_max = self.feedback_speed_max_rad_s
+        for k in range(N_JOINTS):
+            cap = self.joint_velocity_max_rad_s[k]
+            if not speed_max > cap:
+                problems.append(
+                    f"joint{k + 1}: feedback_speed_max_rad_s {speed_max} is not above "
+                    f"joint_velocity_max_rad_s {cap}"
+                )
 
         for lower, upper in itertools.pairwise(_TEMPERATURE_LADDER):
             low, high = getattr(self, lower), getattr(self, upper)

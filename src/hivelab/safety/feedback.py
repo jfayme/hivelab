@@ -7,25 +7,27 @@ readings, the startup consensus (D9). ``check_state`` judges each later reading 
 the history and returns the next one, which the caller passes back in (D3). Inc 8a
 (``move_joints``) and Inc 8b (the session) call them on every cycle.
 
-Per motor, a status frame is judged once, when its sequence number advances (D4). It is
-bad if a value is NaN or infinite, or if its angle is more than ``feedback_jump_max_rad``
-from the last good angle. A bad frame is counted and none of its values is used, because
-they all arrive in the same CAN frame. One bad frame is a warning; more than
-``feedback_bad_in_a_row_max`` in a row is a fault. The feedback age is checked on every
-call (D5), the temperature ladder and the fault flags on each motor's latest good frame
-(D6). The measured-speed watch comes in Inc 5c.
+Per motor, a status frame is judged once, when its sequence number advances (D4). Its
+frame time (``read_time_s - age_s``) must be later than the last good frame's (sub-plan
+05c, D4). It is bad if a value is NaN or infinite, if its angle is more than
+``feedback_jump_max_rad`` from the last good angle, or if its measured speed, that change
+over the time between the two frame times, is above ``feedback_speed_max_rad_s`` (05c,
+D2, D3). A bad frame is counted and none of its values is used, because they all arrive
+in the same CAN frame. One bad frame is a warning; more than ``feedback_bad_in_a_row_max``
+in a row is a fault. The feedback age is checked on every call (D5), the temperature
+ladder and the fault flags on each motor's latest good frame (D6).
 
 Every limit comes from the ``RobotLimits`` passed in; no limit is written here. Bounds
-are inclusive: an age or a jump exactly at its limit passes, and a temperature exactly at
-a level has reached it.
+are inclusive: an age, a jump or a speed exactly at its limit passes, and a temperature
+exactly at a level has reached it.
 
 Errors (D7):
 
 - ``SafetyViolation``: one per call, listing every reason, with the most severe class:
   ``BACKSTOP`` (125 °C), then ``STOP_AND_ALERT`` (a stale or corrupt age, a sequence
-  going backwards, too many bad frames in a row, fault flags), then ``SAFE_PARK``
-  (90 °C). No history is returned, so the caller keeps its own and a fault that persists
-  raises again on the next call.
+  going backwards, a new frame not later than the last good one, too many bad frames in
+  a row, fault flags), then ``SAFE_PARK`` (90 °C). No history is returned, so the caller
+  keeps its own and a fault that persists raises again on the next call.
 - ``ValueError`` or ``TypeError``: the call itself is malformed, a bug in the caller.
 
 Warnings (a single bad frame, 75 °C, 90 °C while parking) are returned, one line each.
@@ -65,7 +67,7 @@ class FeedbackHistory:
         Angle of each motor's last good frame, float, finite, in rad.
     last_good_frame_time_s : np.ndarray
         Host time at which that frame arrived (``read_time_s - age_s``), float, finite,
-        in s. Kept for the measured-speed watch of Inc 5c.
+        in s. The measured speed of the next new frame is taken over the time since then.
     last_seq : np.ndarray
         Sequence number of the last frame judged, good or bad, integer >= 0.
     bad_in_a_row : np.ndarray
@@ -203,10 +205,12 @@ def check_state(
     """Judge one reading of the arm; return the next history and the warnings.
 
     Per motor: the feedback age, on every call (D5); a new frame, once, for NaN or inf
-    values and for a jump beyond ``feedback_jump_max_rad`` from the last good angle
-    (D4); the temperature ladder and the fault flags of the latest good frame (D6). A
-    frame whose sequence number has not advanced is not judged or counted again; one
-    whose number went backwards is a fault.
+    values, for a jump beyond ``feedback_jump_max_rad`` from the last good angle (D4),
+    and for a measured speed above ``feedback_speed_max_rad_s``: the jump divided by the
+    time between the two frame times (05c D2); the temperature ladder and the fault flags
+    of the latest good frame (D6). A frame whose sequence number has not advanced is not
+    judged or counted again; one whose number went backwards, or a new one whose frame
+    time is not later than the last good frame's (05c D4), is a fault.
 
     Parameters
     ----------
@@ -277,6 +281,22 @@ def check_state(
                 warnings += level_warnings
             continue
 
+        # A new frame must have arrived after the last good one: frames are numbered in
+        # the order they arrive, so a newer frame with an earlier or equal frame time means
+        # the backend or its clock is broken, as when the number goes backwards (05c D4).
+        # It is not judged further, so the speed below never divides by a zero or negative
+        # interval. A NaN or infinite age gives a non-finite frame time; the age check has
+        # already raised for it, and its speed is not computed.
+        frame_time = float(state.read_time_s) - float(state.age_s[k])
+        good_time = float(last_good_time[k])
+        if math.isfinite(frame_time) and not frame_time > good_time:
+            reason = (
+                f"{joint} frame {seq} has frame time {_text(frame_time)} s, not later than "
+                f"the last good frame's {_text(good_time)} s"
+            )
+            faults.append((FaultClass.STOP_AND_ALERT, reason))
+            continue
+
         # A new frame, judged once and as a whole. The jump is measured from the last
         # good angle, never from a bad one, and the threshold does not grow when frames
         # are skipped (foundation.md section 6).
@@ -291,6 +311,18 @@ def check_state(
                 f"{_text(last_good_q[k])} rad, above feedback_jump_max_rad "
                 f"{_text(limits.feedback_jump_max_rad)}"
             )
+        # Measured speed over the true time since the last good frame (05c D2): a skipped
+        # or bad frame widens the interval instead of inflating the speed. For example,
+        # after one lost reply, the change over 40 ms is divided by 40 ms, not 20 ms.
+        if math.isfinite(q) and math.isfinite(frame_time):
+            interval = frame_time - good_time
+            speed = jump / interval
+            if speed > limits.feedback_speed_max_rad_s:
+                problems.append(
+                    f"q_rad {_text(q)} rad moved {_text(jump)} rad in {_text(interval)} s "
+                    f"since the last good frame: {_text(speed)} rad/s, above "
+                    f"feedback_speed_max_rad_s {_text(limits.feedback_speed_max_rad_s)}"
+                )
 
         if problems:
             bad_in_a_row[k] += 1
@@ -311,7 +343,7 @@ def check_state(
             continue
 
         last_good_q[k] = q
-        last_good_time[k] = state.read_time_s - state.age_s[k]
+        last_good_time[k] = frame_time
         bad_in_a_row[k] = 0
         level_faults, level_warnings = _judge_levels(
             joint, temp_c, fault_flags, limits, parking=parking
