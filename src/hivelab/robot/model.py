@@ -15,14 +15,7 @@ import numpy as np
 import pinocchio as pin
 
 from hivelab.arm.backend import checked_joint_array
-
-JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
-TCP_FRAME = "gripper_end"
-
-# Pinocchio's default gravity (Model.gravity981). The known-answer torques in
-# tests/known_answers/robot_gravity.csv were computed with it: with standard gravity
-# (9.80665) the zero-pose J3 torque would be 6.978 N·m, outside its 0.001 tolerance.
-GRAVITY_M_S2 = 9.81
+from hivelab.constants import GRAVITY_M_S2, JOINT_NAMES, TCP_FRAME
 
 URDF_PATH = Path(
     importlib.resources.files("hivelab").joinpath("assets/rebot_b601_rs/ReBot_Arm_RS.urdf")

@@ -1,7 +1,7 @@
 # Robot limits explained: what each open value means, and what Seeed already does
 
 Status: background for decisions, written by Claude on 2026-12-12. It decides nothing. Every value in `robot_limits.csv` is yours to set (AGENTS.md, "Robot safety rules").
-Superseded where it differs: all values were decided by 2026-12-14 and live in [robot_limits.csv](../../tests/known_answers/robot_limits.csv); for example, the temperature levels became 75 / 90 / 125 °C, not the 80 / 110 / 125 °C used below.
+Superseded where it differs: all values were decided by 2026-12-14 and live in [robot_limits.csv](../../tests/known_answers/robot_limits.csv); for example, the temperature levels became 75 / 90 / 125 °C, not the 80 / 110 / 125 °C used below. On 2026-12-17 (step 7′), the task-space and arm-clearance CSV rows were renamed from `tcp,speed_max` and `workspace,*` to `task_space,*` and `arm_clearance,joint_z_min` (Lynch & Park, *Modern Robotics*, 2017: *workspace* is reserved for the robot's physical reachable set).
 Purpose: explain, for a reader with no robotics background, the values that were still blank in the limits template on 2026-12-12 (since decided and merged into [robot_limits.csv](../../tests/known_answers/robot_limits.csv)) and three related decisions, and report what Seeed's own code and documentation already use for each.
 How it was made: a scoping review of Seeed's repositories and wiki for the B601-RS, including all 39 chapters of the Physical AI course (method and limits in section 6).
 
@@ -45,9 +45,9 @@ Already decided, and not repeated here: joint position ranges, the 0.5278 m reac
 |---|---|---|---|
 | Joint speed cap (`jointN,velocity_max`) | How fast each joint may turn | 0.2-0.5 rad/s for careful use; caps of 1.0-2.0 rad/s in faster demos | No |
 | Joint acceleration cap (`jointN,acceleration_max`) | How quickly a joint may speed up or slow down | 0.2 rad/s² (MoveIt, effective) up to 4 rad/s² (streaming controller) | No |
-| Tool speed cap (`tcp,speed_max`) | How fast the gripper tip may move through space | 0.1 m/s (VR teleoperation, RS) up to 0.7 m/s (fast hand-following demo) | No |
-| Workspace box (`workspace,x/y/z_min/max`) | The box the tool tip must stay inside | One example: x 0.10-0.50, y ±0.30, z −0.01-0.55 m | Bench measurements only |
-| Base keep-out radius (`workspace,base_keepout_radius`) | A no-go cylinder around the arm's own base | Done with the box's x_min = 0.10 m in the same example | Bench measurements only |
+| Tool speed cap (`task_space,tcp_speed_max`) | How fast the gripper tip may move through space | 0.1 m/s (VR teleoperation, RS) up to 0.7 m/s (fast hand-following demo) | No |
+| Task-space box (`task_space,x/y/z_min/max`) | The box the tool tip must stay inside | One example: x 0.10-0.50, y ±0.30, z −0.01-0.55 m | Bench measurements only |
+| Base keep-out radius (`task_space,base_keepout_radius`) | A no-go cylinder around the arm's own base | Done with the box's x_min = 0.10 m in the same example | Bench measurements only |
 | Park pose (`park_pose,jointN`) | Where the arm rests and returns to | Zero pose (all joints 0) everywhere | No |
 | MIT gains (`jointN,mit_kp`, `mit_kd`) | How stiff and how damped each joint is | kp 50/150/150/50/50/50, kd 3/10/10/5/4/4 | Decide now, check on the arm |
 | Settle tolerance (`settle,joint_error_max`) | How close to the goal counts as "arrived" | 0.01 rad (homing), 0.035 rad (near-zero check) | Provisional now, measure later |
@@ -118,7 +118,7 @@ For a minimum-jerk move, the duration is set by whichever cap is stricter. Examp
 
 **Your decision.** One cap per joint. For a chemistry deck with open vials, err low. This is easy to raise later, after watching real moves with water in a vial.
 
-### 3.3 Tool speed cap: `tcp,speed_max` (m/s)
+### 3.3 Tool speed cap: `task_space,tcp_speed_max` (m/s)
 
 **In plain words.** The fastest the gripper tip may travel through space, whichever joints produce the motion. The joint caps alone do not bound this: several joints turning together can add up.
 
@@ -132,7 +132,7 @@ The motion libraries (`rebot_control`, `reBotArm_control_py`, MoveIt) have no to
 
 **Your decision.** One number in m/s. It is checked on every planned point using the robot model.
 
-### 3.4 Workspace box (`workspace,x_min` … `z_max`, m) and base keep-out radius (`workspace,base_keepout_radius`, m)
+### 3.4 Task-space box (`task_space,x_min` … `z_max`, m) and base keep-out radius (`task_space,base_keepout_radius`, m)
 
 **In plain words.** The box is the region of the bench the tool tip may enter, in base-frame coordinates (section 1). The keep-out radius is a no-go cylinder around the arm's own base, so the gripper never reaches back into the arm's base, cables or clamp. Both apply together with the 0.53 m reach limit you already chose; the strictest one wins.
 

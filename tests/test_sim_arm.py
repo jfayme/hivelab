@@ -19,9 +19,10 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from hivelab.arm.backend import N_JOINTS, ArmBackend, ArmBackendError, JointState, StopBehaviour
+from hivelab.arm.backend import ArmBackend, ArmBackendError, JointState, StopBehaviour
 from hivelab.arm.sim import ManualClock, SimArm, SimCommand
-from hivelab.motion.trajectory import CONTROL_PERIOD_S, min_jerk_trajectory
+from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS
+from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.safety.limits import load_limits
 
 _PERIOD_S = 0.02  # default frame period (50 Hz status frames)
@@ -615,8 +616,8 @@ def test_a_streamed_min_jerk_move_stays_inside_the_tracking_limit_and_settles(
     q_start = np.zeros(N_JOINTS)
     # Joint 2 moves up: its range starts at position_min -0.02 rad, so every goal is in range.
     q_goal = delta_rad * np.array([1.0, 0.5, 0.5, 0.25, -0.25, 0.75])
-    assert np.all(q_goal >= limits.position_min_rad)
-    assert np.all(q_goal <= limits.position_max_rad)
+    assert np.all(q_goal >= limits.joint_position_min_rad)
+    assert np.all(q_goal <= limits.joint_position_max_rad)
     q_waypoints, dq_waypoints = min_jerk_trajectory(q_start, q_goal, limits)
 
     clock = ManualClock()

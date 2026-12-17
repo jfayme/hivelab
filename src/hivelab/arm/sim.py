@@ -34,14 +34,16 @@ from typing import Literal
 import numpy as np
 
 from hivelab.arm.backend import (
-    N_JOINTS,
-    PROTOCOL_DQ_MAX_RAD_S,
-    PROTOCOL_Q_MAX_RAD,
-    PROTOCOL_TAU_MAX_NM,
     ArmBackendError,
     JointState,
     StopBehaviour,
     checked_protocol_array,
+)
+from hivelab.constants import (
+    N_JOINTS,
+    PROTOCOL_DQ_MAX_RAD_S,
+    PROTOCOL_Q_MAX_RAD,
+    PROTOCOL_TAU_MAX_NM,
 )
 
 

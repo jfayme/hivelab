@@ -11,9 +11,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
+from hivelab.constants import GRAVITY_M_S2, JOINT_NAMES
 from hivelab.robot.model import (
-    GRAVITY_M_S2,
-    JOINT_NAMES,
     URDF_PATH,
     fk_tcp,
     gravity_torque_nm,

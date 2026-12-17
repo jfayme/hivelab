@@ -9,10 +9,6 @@ import numpy as np
 import pytest
 
 from hivelab.arm.backend import (
-    N_JOINTS,
-    PROTOCOL_DQ_MAX_RAD_S,
-    PROTOCOL_Q_MAX_RAD,
-    PROTOCOL_TAU_MAX_NM,
     ArmBackend,
     ArmBackendError,
     FaultClass,
@@ -20,6 +16,12 @@ from hivelab.arm.backend import (
     StopBehaviour,
     checked_joint_array,
     checked_protocol_array,
+)
+from hivelab.constants import (
+    N_JOINTS,
+    PROTOCOL_DQ_MAX_RAD_S,
+    PROTOCOL_Q_MAX_RAD,
+    PROTOCOL_TAU_MAX_NM,
 )
 from hivelab.safety.limits import load_limits
 
@@ -379,10 +381,10 @@ def test_protocol_ranges_are_read_only_float64_arrays_of_six_positive_values(
 def test_protocol_ranges_lie_far_above_every_safety_limit() -> None:
     # They are encoding ranges, not safety limits: a value that reaches them is a bug upstream.
     limits = load_limits()
-    assert np.all(limits.position_max_rad < PROTOCOL_Q_MAX_RAD)
-    assert np.all(-limits.position_min_rad < PROTOCOL_Q_MAX_RAD)
-    assert np.all(limits.velocity_max_rad_s < PROTOCOL_DQ_MAX_RAD_S)
-    assert np.all(limits.gravity_ff_max_nm < PROTOCOL_TAU_MAX_NM)
+    assert np.all(limits.joint_position_max_rad < PROTOCOL_Q_MAX_RAD)
+    assert np.all(-limits.joint_position_min_rad < PROTOCOL_Q_MAX_RAD)
+    assert np.all(limits.joint_velocity_max_rad_s < PROTOCOL_DQ_MAX_RAD_S)
+    assert np.all(limits.joint_gravity_ff_max_nm < PROTOCOL_TAU_MAX_NM)
 
 
 # --- Step 07 follow-up (MINOR 4): the shared protocol-range check ------------------------

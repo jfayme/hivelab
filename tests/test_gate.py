@@ -6,7 +6,8 @@ import math
 import numpy as np
 import pytest
 
-from hivelab.arm.backend import N_JOINTS, FaultClass
+from hivelab.arm.backend import FaultClass
+from hivelab.constants import N_JOINTS
 from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
 from hivelab.safety.gate import SafetyViolation, check_target, check_waypoint, tool_speed_m_s
 from hivelab.safety.limits import load_limits
@@ -29,7 +30,7 @@ def test_joint_range_exact_bound_allowed_and_beyond_refused(
 ) -> None:
     limits = load_limits()
     eps = 1e-9
-    bound_field = "position_min_rad" if bound_kind == "min" else "position_max_rad"
+    bound_field = "joint_position_min_rad" if bound_kind == "min" else "joint_position_max_rad"
     bound_array = getattr(limits, bound_field)
 
     # Exact bound may fail unrelated tool checks on some joints,
@@ -40,7 +41,9 @@ def test_joint_range_exact_bound_allowed_and_beyond_refused(
         check_target(q_exact, limits)
     except SafetyViolation as exc:
         assert exc.fault_class is FaultClass.REFUSED
-        assert not any("position_min_rad" in r or "position_max_rad" in r for r in exc.reasons)
+        assert not any(
+            "joint_position_min_rad" in r or "joint_position_max_rad" in r for r in exc.reasons
+        )
 
     q_beyond = _zero_q()
     q_beyond[joint_idx] = bound_array[joint_idx] + (-eps if bound_kind == "min" else eps)
@@ -57,16 +60,16 @@ def test_tool_box_bounds_at_zero_pose_and_1e9_beyond() -> None:
     tool_xyz = fk_tcp(q_zero)[:3, 3]
     eps = 1e-9
 
-    # Move each workspace box boundary to the zero pose's coordinate (keeping D4 valid).
+    # Move each task-space box boundary to the zero pose's coordinate (keeping D4 valid).
     cases = [
-        ("workspace_x_min_m", {"workspace_x_min_m": float(tool_xyz[0])}, +eps),
-        ("workspace_x_max_m", {"workspace_x_max_m": float(tool_xyz[0])}, -eps),
-        ("workspace_y_min_m", {"workspace_y_min_m": float(tool_xyz[1])}, +eps),
-        ("workspace_y_max_m", {"workspace_y_max_m": float(tool_xyz[1])}, -eps),
-        ("workspace_z_min_m", {"workspace_z_min_m": float(tool_xyz[2])}, +eps),
+        ("task_space_x_min_m", {"task_space_x_min_m": float(tool_xyz[0])}, +eps),
+        ("task_space_x_max_m", {"task_space_x_max_m": float(tool_xyz[0])}, -eps),
+        ("task_space_y_min_m", {"task_space_y_min_m": float(tool_xyz[1])}, +eps),
+        ("task_space_y_max_m", {"task_space_y_max_m": float(tool_xyz[1])}, -eps),
+        ("task_space_z_min_m", {"task_space_z_min_m": float(tool_xyz[2])}, +eps),
         (
-            "workspace_z_max_m",
-            {"workspace_z_max_m": float(tool_xyz[2]), "park_z_clear_m": float(tool_xyz[2])},
+            "task_space_z_max_m",
+            {"task_space_z_max_m": float(tool_xyz[2]), "park_z_clear_m": float(tool_xyz[2])},
             -eps,
         ),
     ]
@@ -94,8 +97,8 @@ def test_tool_radius_bounds_at_zero_pose_and_1e9_beyond() -> None:
     eps = 1e-9
 
     for field_name, delta in [
-        ("workspace_base_keepout_radius_m", +eps),
-        ("workspace_reach_max_m", -eps),
+        ("task_space_base_keepout_radius_m", +eps),
+        ("task_space_reach_max_m", -eps),
     ]:
         limits_at = dataclasses.replace(limits, **{field_name: radius_m})
         check_target(q_zero, limits_at)
@@ -112,31 +115,31 @@ def test_joint_floor_and_gravity_cap_at_zero_pose_and_1e9_beyond() -> None:
     q_zero = _zero_q()
     eps = 1e-9
 
-    # Moving-joint floor on joints 3-6 (rows 2..5).
+    # Arm-clearance floor on joints 3-6 (rows 2..5).
     min_j3_j6_z = float(joint_origins_m(q_zero)[2:, 2].min())
-    limits_floor_at = dataclasses.replace(limits, workspace_joint_z_min_m=min_j3_j6_z)
+    limits_floor_at = dataclasses.replace(limits, arm_clearance_joint_z_min_m=min_j3_j6_z)
     check_target(q_zero, limits_floor_at)
 
-    limits_floor_beyond = dataclasses.replace(limits, workspace_joint_z_min_m=min_j3_j6_z + eps)
+    limits_floor_beyond = dataclasses.replace(limits, arm_clearance_joint_z_min_m=min_j3_j6_z + eps)
     with pytest.raises(SafetyViolation) as exc_info:
         check_target(q_zero, limits_floor_beyond)
     assert exc_info.value.fault_class is FaultClass.REFUSED
-    assert any("workspace_joint_z_min_m" in r for r in exc_info.value.reasons)
+    assert any("arm_clearance_joint_z_min_m" in r for r in exc_info.value.reasons)
 
     # Gravity feed-forward cap on J3 (positive) and J6 (negative at zero pose).
     tau_zero = gravity_torque_nm(q_zero)
     for joint_idx, joint_name in [(2, "joint3"), (5, "joint6")]:
-        cap_at = limits.gravity_ff_max_nm.copy()
+        cap_at = limits.joint_gravity_ff_max_nm.copy()
         cap_at[joint_idx] = abs(float(tau_zero[joint_idx]))
-        check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_at))
+        check_target(q_zero, dataclasses.replace(limits, joint_gravity_ff_max_nm=cap_at))
 
-        cap_beyond = limits.gravity_ff_max_nm.copy()
+        cap_beyond = limits.joint_gravity_ff_max_nm.copy()
         cap_beyond[joint_idx] = abs(float(tau_zero[joint_idx])) - eps
         with pytest.raises(SafetyViolation) as exc_info:
-            check_target(q_zero, dataclasses.replace(limits, gravity_ff_max_nm=cap_beyond))
+            check_target(q_zero, dataclasses.replace(limits, joint_gravity_ff_max_nm=cap_beyond))
         assert exc_info.value.fault_class is FaultClass.REFUSED
         reasons = exc_info.value.reasons
-        assert any(joint_name in r and "gravity_ff_max_nm" in r for r in reasons), reasons
+        assert any(joint_name in r and "joint_gravity_ff_max_nm" in r for r in reasons), reasons
 
 
 def test_seeded_pose_with_tool_valid_and_joint4_below_floor_is_refused() -> None:
@@ -144,23 +147,23 @@ def test_seeded_pose_with_tool_valid_and_joint4_below_floor_is_refused() -> None
     rng = np.random.default_rng(0)
 
     # Search deterministically inside joint ranges for a pose where tool checks pass
-    # (box, radius) and gravity is in caps, while joint 4 dips below workspace_joint_z_min_m.
+    # (box, radius) and gravity is in caps, while joint 4 dips below arm_clearance_joint_z_min_m.
     found_q: np.ndarray | None = None
     for _ in range(50_000):
-        q = rng.uniform(limits.position_min_rad, limits.position_max_rad)
+        q = rng.uniform(limits.joint_position_min_rad, limits.joint_position_max_rad)
         tool_xyz = fk_tcp(q)[:3, 3]
         in_box = (
-            limits.workspace_x_min_m <= tool_xyz[0] <= limits.workspace_x_max_m
-            and limits.workspace_y_min_m <= tool_xyz[1] <= limits.workspace_y_max_m
-            and limits.workspace_z_min_m <= tool_xyz[2] <= limits.workspace_z_max_m
+            limits.task_space_x_min_m <= tool_xyz[0] <= limits.task_space_x_max_m
+            and limits.task_space_y_min_m <= tool_xyz[1] <= limits.task_space_y_max_m
+            and limits.task_space_z_min_m <= tool_xyz[2] <= limits.task_space_z_max_m
         )
         if not in_box:
             continue
         radius = math.hypot(float(tool_xyz[0]), float(tool_xyz[1]))
-        if not (limits.workspace_base_keepout_radius_m <= radius <= limits.workspace_reach_max_m):
+        if not (limits.task_space_base_keepout_radius_m <= radius <= limits.task_space_reach_max_m):
             continue
         j4_z = float(joint_origins_m(q)[3, 2])
-        if j4_z < limits.workspace_joint_z_min_m:
+        if j4_z < limits.arm_clearance_joint_z_min_m:
             found_q = q
             break
 
@@ -169,7 +172,7 @@ def test_seeded_pose_with_tool_valid_and_joint4_below_floor_is_refused() -> None
         check_target(found_q, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
     reasons = exc_info.value.reasons
-    assert any("joint4" in r and "workspace_joint_z_min_m" in r for r in reasons), reasons
+    assert any("joint4" in r and "arm_clearance_joint_z_min_m" in r for r in reasons), reasons
 
 
 def test_check_waypoint_hold_passes() -> None:
@@ -184,7 +187,7 @@ def test_check_waypoint_commanded_speed_boundary(sign: float) -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
-    v_cap = float(limits.velocity_max_rad_s[0])
+    v_cap = float(limits.joint_velocity_max_rad_s[0])
 
     q_zero = _zero_q()
     dq_prev = _zero_q()
@@ -200,7 +203,7 @@ def test_check_waypoint_commanded_speed_boundary(sign: float) -> None:
         check_waypoint(q_zero, dq_prev, q_zero, dq_over, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
     reasons = exc_info.value.reasons
-    assert any("commanded speed" in r and "velocity_max_rad_s" in r for r in reasons), reasons
+    assert any("commanded speed" in r and "joint_velocity_max_rad_s" in r for r in reasons), reasons
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
@@ -208,12 +211,12 @@ def test_check_waypoint_step_speed_boundary(sign: float) -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
-    v_cap = float(limits.velocity_max_rad_s[0])
+    v_cap = float(limits.joint_velocity_max_rad_s[0])
 
     q_prev = _zero_q()
     dq_zero = _zero_q()
 
-    # Keep step speed at v_cap with dq = 0 (acceleration = 0, tool speed < tcp_speed_max).
+    # Keep step speed at v_cap with dq = 0 (accel = 0, tool speed < task_space_tcp_speed_max).
     q_at = _zero_q()
     q_at[0] = sign * v_cap * dt_s
     check_waypoint(q_prev, dq_zero, q_at, dq_zero, dt_s, limits)
@@ -224,7 +227,7 @@ def test_check_waypoint_step_speed_boundary(sign: float) -> None:
         check_waypoint(q_prev, dq_zero, q_over, dq_zero, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
     reasons = exc_info.value.reasons
-    assert any("step speed" in r and "velocity_max_rad_s" in r for r in reasons), reasons
+    assert any("step speed" in r and "joint_velocity_max_rad_s" in r for r in reasons), reasons
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
@@ -232,7 +235,7 @@ def test_check_waypoint_acceleration_boundary(sign: float) -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
-    a_cap = float(limits.acceleration_max_rad_s2[0])
+    a_cap = float(limits.joint_acceleration_max_rad_s2[0])
 
     q_zero = _zero_q()
     dq_prev = _zero_q()
@@ -247,14 +250,16 @@ def test_check_waypoint_acceleration_boundary(sign: float) -> None:
         check_waypoint(q_zero, dq_prev, q_zero, dq_over, dt_s, limits)
     assert exc_info.value.fault_class is FaultClass.REFUSED
     reasons = exc_info.value.reasons
-    assert any("acceleration" in r and "acceleration_max_rad_s2" in r for r in reasons), reasons
+    assert any("acceleration" in r and "joint_acceleration_max_rad_s2" in r for r in reasons), (
+        reasons
+    )
 
 
 def test_check_waypoint_tool_speed_boundary() -> None:
     limits = load_limits()
     dt_s = 0.02
     eps = 1e-9
-    theta_rad = 0.005  # q_step / dt = 0.25 rad/s, below joint velocity_max_rad_s
+    theta_rad = 0.005  # q_step / dt = 0.25 rad/s, below joint_velocity_max_rad_s
 
     q_prev = _zero_q()
     q_next = _zero_q()
@@ -263,15 +268,15 @@ def test_check_waypoint_tool_speed_boundary() -> None:
     dq[0] = theta_rad / dt_s
 
     speed = tool_speed_m_s(q_prev, q_next, dt_s)
-    limits_at = dataclasses.replace(limits, tcp_speed_max_m_s=speed)
+    limits_at = dataclasses.replace(limits, task_space_tcp_speed_max_m_s=speed)
     check_waypoint(q_prev, dq, q_next, dq, dt_s, limits_at)
 
-    limits_over = dataclasses.replace(limits, tcp_speed_max_m_s=speed - eps)
+    limits_over = dataclasses.replace(limits, task_space_tcp_speed_max_m_s=speed - eps)
     with pytest.raises(SafetyViolation) as exc_info:
         check_waypoint(q_prev, dq, q_next, dq, dt_s, limits_over)
     assert exc_info.value.fault_class is FaultClass.REFUSED
     reasons = exc_info.value.reasons
-    assert any("tool speed" in r and "tcp_speed_max_m_s" in r for r in reasons), reasons
+    assert any("tool speed" in r and "task_space_tcp_speed_max_m_s" in r for r in reasons), reasons
 
 
 @pytest.mark.parametrize("theta_rad", [0.005, 0.2, -0.15])
@@ -295,23 +300,23 @@ def test_multiple_violations_are_aggregated_into_one_error() -> None:
 
     # Two broken target checks.
     q_bad = _zero_q()
-    q_bad[0] = limits.position_max_rad[0] + 0.1
-    q_bad[1] = limits.position_min_rad[1] - 0.1
+    q_bad[0] = limits.joint_position_max_rad[0] + 0.1
+    q_bad[1] = limits.joint_position_min_rad[1] - 0.1
     with pytest.raises(SafetyViolation) as exc_target:
         check_target(q_bad, limits)
     assert len(exc_target.value.reasons) >= 2
-    assert any("joint1" in r and "position_max_rad" in r for r in exc_target.value.reasons)
-    assert any("joint2" in r and "position_min_rad" in r for r in exc_target.value.reasons)
+    assert any("joint1" in r and "joint_position_max_rad" in r for r in exc_target.value.reasons)
+    assert any("joint2" in r and "joint_position_min_rad" in r for r in exc_target.value.reasons)
 
     # Target failure + speed failure in one check_waypoint call.
     q_prev = _zero_q()
     dq_prev = _zero_q()
     dq_bad = _zero_q()
-    dq_bad[0] = limits.velocity_max_rad_s[0] + 0.1
+    dq_bad[0] = limits.joint_velocity_max_rad_s[0] + 0.1
     with pytest.raises(SafetyViolation) as exc_wp:
         check_waypoint(q_prev, dq_prev, q_bad, dq_bad, 0.02, limits)
     assert exc_wp.value.fault_class is FaultClass.REFUSED
-    assert any("position_max_rad" in r for r in exc_wp.value.reasons)
+    assert any("joint_position_max_rad" in r for r in exc_wp.value.reasons)
     assert any("commanded speed" in r for r in exc_wp.value.reasons)
 
 
@@ -331,7 +336,7 @@ def test_safety_violation_validates_reasons_and_fault_class() -> None:
         assert exc.fault_class is FaultClass.REFUSED
 
 
-@pytest.mark.parametrize("bad_limits", [None, {"velocity_max_rad_s": 0.35}])
+@pytest.mark.parametrize("bad_limits", [None, {"joint_velocity_max_rad_s": 0.35}])
 def test_non_robot_limits_raises_type_error(bad_limits: object) -> None:
     q_ok = _zero_q()
     with pytest.raises(TypeError):

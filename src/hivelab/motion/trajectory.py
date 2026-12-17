@@ -7,19 +7,18 @@ acceleration. Its duration T is the fewest whole 50 Hz cycles that keep every jo
 peak speed and acceleration within its caps and every 20 ms tool step within the tool
 speed cap (sub-plan 06, D1-D3). Units are SI: rad, rad/s, m/s, s.
 
-The planner plans; the safety gate refuses (D4). It does not check targets or the
-workspace: Inc 8a runs ``check_waypoint`` on every waypoint before moving.
+The planner plans; the safety gate refuses (D4). It does not check targets or task-space
+bounds: Inc 8a runs ``check_waypoint`` on every waypoint before moving.
 """
 
 import math
 
 import numpy as np
 
-from hivelab.arm.backend import N_JOINTS, checked_joint_array
+from hivelab.arm.backend import checked_joint_array
+from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS
 from hivelab.safety.gate import tool_speed_m_s
 from hivelab.safety.limits import RobotLimits
-
-CONTROL_PERIOD_S = 0.02  # 50 Hz streaming: ADR-0006 design constant, not a CSV row
 
 # Peaks of the minimum-jerk profile, from its polynomial: the speed peak is
 # s'(1/2) = 15/8, and the acceleration peak is |s''| = 10/sqrt(3) at
@@ -48,16 +47,18 @@ def _joint_peaks_within_caps(distance_rad: np.ndarray, n_cycles: int, limits: Ro
     duration_s = n_cycles * CONTROL_PERIOD_S
     peak_speed = _PEAK_SPEED * distance_rad / duration_s
     peak_acceleration = _PEAK_ACCELERATION * distance_rad / duration_s**2
-    speed_ok = peak_speed <= limits.velocity_max_rad_s * (1 - _JOINT_CAP_GUARD)
-    acceleration_ok = peak_acceleration <= limits.acceleration_max_rad_s2 * (1 - _JOINT_CAP_GUARD)
+    speed_ok = peak_speed <= limits.joint_velocity_max_rad_s * (1 - _JOINT_CAP_GUARD)
+    acceleration_ok = peak_acceleration <= limits.joint_acceleration_max_rad_s2 * (
+        1 - _JOINT_CAP_GUARD
+    )
     return bool(np.all(speed_ok) and np.all(acceleration_ok))
 
 
 def _joint_cycles(distance_rad: np.ndarray, limits: RobotLimits) -> int:
     """Fewest cycles whose joint peaks stay within the guarded caps (D1, D3)."""
     # Closed form: T >= (15/8) |dq| / v and T >= sqrt((10/sqrt(3)) |dq| / a), joint by joint.
-    v_cap = limits.velocity_max_rad_s * (1 - _JOINT_CAP_GUARD)
-    a_cap = limits.acceleration_max_rad_s2 * (1 - _JOINT_CAP_GUARD)
+    v_cap = limits.joint_velocity_max_rad_s * (1 - _JOINT_CAP_GUARD)
+    a_cap = limits.joint_acceleration_max_rad_s2 * (1 - _JOINT_CAP_GUARD)
     duration_s = max(
         np.max(_PEAK_SPEED * distance_rad / v_cap),
         np.max(np.sqrt(_PEAK_ACCELERATION * distance_rad / a_cap)),
@@ -110,9 +111,9 @@ def min_jerk_trajectory(
     N is the fewest cycles for which every joint's peak speed (15/8) |dq| / T and peak
     acceleration (10/sqrt(3)) |dq| / T**2 stay within its caps (less 1e-9, D3), and
     every 20 ms tool speed, measured with the gate's ``tool_speed_m_s`` from q_start
-    on, stays within ``tcp_speed_max_m_s`` (D2). So every waypoint passes the speed
-    and acceleration checks of ``check_waypoint``, starting from (q_start, 0). Targets
-    and the workspace are not checked here (D4).
+    on, stays within ``task_space_tcp_speed_max_m_s`` (D2). So every waypoint passes the
+    speed and acceleration checks of ``check_waypoint``, starting from (q_start, 0).
+    Targets and task-space bounds are not checked here (D4).
 
     Parameters
     ----------
@@ -156,7 +157,7 @@ def min_jerk_trajectory(
         n_joint = _joint_cycles(np.abs(q_goal - q_start), limits)
         n_cycles = n_joint
         q, dq = _waypoints(q_start, q_goal, n_cycles)
-        tool_cap = limits.tcp_speed_max_m_s
+        tool_cap = limits.task_space_tcp_speed_max_m_s
         peak = _peak_tool_speed_m_s(q_start, q)
 
         # Tool speeds scale about as 1 / T, so grow by peak / cap, at least one cycle.

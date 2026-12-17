@@ -20,7 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
-from hivelab.arm.backend import N_JOINTS, StopBehaviour, checked_joint_array
+from hivelab.arm.backend import StopBehaviour, checked_joint_array
+from hivelab.constants import N_JOINTS
 
 # With the editable install of environment.yml ("-e ."), this module stays inside the
 # repository, three folders below its root (src/hivelab/safety/).
@@ -30,27 +31,27 @@ _HEADER = ["input", "quantity", "expected", "tolerance", "unit", "source", "veri
 
 # Rows written once per joint (input joint1 to joint6): quantity -> (field, unit).
 _PER_JOINT_ROWS = {
-    "position_min": ("position_min_rad", "rad"),
-    "position_max": ("position_max_rad", "rad"),
-    "velocity_max": ("velocity_max_rad_s", "rad/s"),
-    "acceleration_max": ("acceleration_max_rad_s2", "rad/s^2"),
+    "position_min": ("joint_position_min_rad", "rad"),
+    "position_max": ("joint_position_max_rad", "rad"),
+    "velocity_max": ("joint_velocity_max_rad_s", "rad/s"),
+    "acceleration_max": ("joint_acceleration_max_rad_s2", "rad/s^2"),
     "mit_kp": ("mit_kp_nm_per_rad", "N*m/rad"),
     "mit_kd": ("mit_kd_nm_s_per_rad", "N*m*s/rad"),
-    "gravity_ff_max": ("gravity_ff_max_nm", "N*m"),
+    "gravity_ff_max": ("joint_gravity_ff_max_nm", "N*m"),
 }
 
 # Rows written once: (input, quantity) -> (field, unit).
 _SCALAR_ROWS = {
-    ("tcp", "speed_max"): ("tcp_speed_max_m_s", "m/s"),
-    ("workspace", "x_min"): ("workspace_x_min_m", "m"),
-    ("workspace", "x_max"): ("workspace_x_max_m", "m"),
-    ("workspace", "y_min"): ("workspace_y_min_m", "m"),
-    ("workspace", "y_max"): ("workspace_y_max_m", "m"),
-    ("workspace", "z_min"): ("workspace_z_min_m", "m"),
-    ("workspace", "z_max"): ("workspace_z_max_m", "m"),
-    ("workspace", "reach_max"): ("workspace_reach_max_m", "m"),
-    ("workspace", "base_keepout_radius"): ("workspace_base_keepout_radius_m", "m"),
-    ("workspace", "joint_z_min"): ("workspace_joint_z_min_m", "m"),
+    ("task_space", "tcp_speed_max"): ("task_space_tcp_speed_max_m_s", "m/s"),
+    ("task_space", "x_min"): ("task_space_x_min_m", "m"),
+    ("task_space", "x_max"): ("task_space_x_max_m", "m"),
+    ("task_space", "y_min"): ("task_space_y_min_m", "m"),
+    ("task_space", "y_max"): ("task_space_y_max_m", "m"),
+    ("task_space", "z_min"): ("task_space_z_min_m", "m"),
+    ("task_space", "z_max"): ("task_space_z_max_m", "m"),
+    ("task_space", "reach_max"): ("task_space_reach_max_m", "m"),
+    ("task_space", "base_keepout_radius"): ("task_space_base_keepout_radius_m", "m"),
+    ("arm_clearance", "joint_z_min"): ("arm_clearance_joint_z_min_m", "m"),
     ("park", "z_clear"): ("park_z_clear_m", "m"),
     ("settle", "joint_error_max"): ("settle_joint_error_max_rad", "rad"),
     ("tracking", "joint_error_max"): ("tracking_joint_error_max_rad", "rad"),
@@ -88,14 +89,14 @@ _SCALAR_FIELDS = tuple(field for field, _ in _SCALAR_ROWS.values())
 # Caps, gains and tolerances that must be strictly positive: a zero or negative value is
 # a typo (kd = 0, for example, would make DAMP drop the arm instead of letting it sink).
 _POSITIVE_FIELDS = (
-    "velocity_max_rad_s",
-    "acceleration_max_rad_s2",
+    "joint_velocity_max_rad_s",
+    "joint_acceleration_max_rad_s2",
     "mit_kp_nm_per_rad",
     "mit_kd_nm_s_per_rad",
-    "gravity_ff_max_nm",
-    "tcp_speed_max_m_s",
-    "workspace_reach_max_m",
-    "workspace_base_keepout_radius_m",
+    "joint_gravity_ff_max_nm",
+    "task_space_tcp_speed_max_m_s",
+    "task_space_reach_max_m",
+    "task_space_base_keepout_radius_m",
     "settle_joint_error_max_rad",
     "tracking_joint_error_max_rad",
     "tracking_grace_s",
@@ -138,25 +139,25 @@ class RobotLimits:
     """
 
     # Per joint: (6,) float arrays, joints 1-6 in order, read-only.
-    position_min_rad: np.ndarray
-    position_max_rad: np.ndarray
-    velocity_max_rad_s: np.ndarray
-    acceleration_max_rad_s2: np.ndarray
+    joint_position_min_rad: np.ndarray
+    joint_position_max_rad: np.ndarray
+    joint_velocity_max_rad_s: np.ndarray
+    joint_acceleration_max_rad_s2: np.ndarray
     mit_kp_nm_per_rad: np.ndarray
     mit_kd_nm_s_per_rad: np.ndarray
-    gravity_ff_max_nm: np.ndarray
+    joint_gravity_ff_max_nm: np.ndarray
     park_pose_rad: np.ndarray
     # Scalars.
-    tcp_speed_max_m_s: float
-    workspace_x_min_m: float
-    workspace_x_max_m: float
-    workspace_y_min_m: float
-    workspace_y_max_m: float
-    workspace_z_min_m: float
-    workspace_z_max_m: float
-    workspace_reach_max_m: float
-    workspace_base_keepout_radius_m: float
-    workspace_joint_z_min_m: float
+    task_space_tcp_speed_max_m_s: float
+    task_space_x_min_m: float
+    task_space_x_max_m: float
+    task_space_y_min_m: float
+    task_space_y_max_m: float
+    task_space_z_min_m: float
+    task_space_z_max_m: float
+    task_space_reach_max_m: float
+    task_space_base_keepout_radius_m: float
+    arm_clearance_joint_z_min_m: float
     park_z_clear_m: float
     settle_joint_error_max_rad: float
     tracking_joint_error_max_rad: float
@@ -210,11 +211,12 @@ class RobotLimits:
         # Each joint needs a real range, with the park pose inside it; otherwise the
         # park would be refused only when it is needed, during a thermal park.
         for k in range(N_JOINTS):
-            low, high = self.position_min_rad[k], self.position_max_rad[k]
+            low, high = self.joint_position_min_rad[k], self.joint_position_max_rad[k]
             park = self.park_pose_rad[k]
             if not low < high:
                 problems.append(
-                    f"joint{k + 1}: position_min_rad {low} is not below position_max_rad {high}"
+                    f"joint{k + 1}: joint_position_min_rad {low} is not below "
+                    f"joint_position_max_rad {high}"
                 )
             if not low <= park <= high:
                 problems.append(f"joint{k + 1}: park_pose_rad {park} is outside [{low}, {high}]")
@@ -223,26 +225,30 @@ class RobotLimits:
             if not np.all(np.asarray(getattr(self, name)) > 0):
                 problems.append(f"{name} must be positive, got {getattr(self, name)}")
 
-        # The workspace box needs a size on every axis.
+        # The task-space box needs a size on every axis.
         for axis in ("x", "y", "z"):
-            low = getattr(self, f"workspace_{axis}_min_m")
-            high = getattr(self, f"workspace_{axis}_max_m")
+            low = getattr(self, f"task_space_{axis}_min_m")
+            high = getattr(self, f"task_space_{axis}_max_m")
             if not low < high:
                 problems.append(
-                    f"workspace_{axis}_min_m {low} is not below workspace_{axis}_max_m {high}"
+                    f"task_space_{axis}_min_m {low} is not below task_space_{axis}_max_m {high}"
                 )
 
         # Some reach must lie outside the base keep-out, or every tool target is refused.
-        keepout, reach = self.workspace_base_keepout_radius_m, self.workspace_reach_max_m
+        keepout, reach = self.task_space_base_keepout_radius_m, self.task_space_reach_max_m
         if not keepout < reach:
             problems.append(
-                f"workspace_base_keepout_radius_m {keepout} is not below "
-                f"workspace_reach_max_m {reach}"
+                f"task_space_base_keepout_radius_m {keepout} is not below "
+                f"task_space_reach_max_m {reach}"
             )
 
-        # The park route after IK lifts the tool to park_z_clear_m; outside the workspace
+        # The park route after IK lifts the tool to park_z_clear_m; outside the task-space
         # height, that park would be refused only when it is needed.
-        z_min, z_clear, z_max = self.workspace_z_min_m, self.park_z_clear_m, self.workspace_z_max_m
+        z_min, z_clear, z_max = (
+            self.task_space_z_min_m,
+            self.park_z_clear_m,
+            self.task_space_z_max_m,
+        )
         if not z_min <= z_clear <= z_max:
             problems.append(f"park_z_clear_m {z_clear} is outside [{z_min}, {z_max}]")
 

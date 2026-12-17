@@ -28,13 +28,10 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from hivelab.arm.backend import N_JOINTS, FaultClass, checked_joint_array
+from hivelab.arm.backend import FaultClass, checked_joint_array
+from hivelab.constants import FLOOR_FIRST_JOINT, N_JOINTS
 from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
 from hivelab.safety.limits import RobotLimits
-
-# The joint floor applies to joints 3-6. Joint 1 turns about the vertical axis, so the
-# origins of joints 1 and 2 never change height.
-_FLOOR_FIRST_JOINT = 3
 
 
 class SafetyViolation(Exception):
@@ -106,65 +103,69 @@ def _target_reasons(q: np.ndarray, limits: RobotLimits) -> list[str]:
     """List every target check that q breaks; q is a finite float array of shape (6,)."""
     reasons = []
 
-    # Joint ranges, joint by joint.
+    # Joint-space ranges, joint by joint.
     for k in range(N_JOINTS):
         joint = f"joint{k + 1}"
-        low, high = limits.position_min_rad[k], limits.position_max_rad[k]
+        low, high = limits.joint_position_min_rad[k], limits.joint_position_max_rad[k]
         if q[k] < low:
-            reasons.append(f"{joint} q {_text(q[k])} rad is below position_min_rad {_text(low)}")
+            reasons.append(
+                f"{joint} q {_text(q[k])} rad is below joint_position_min_rad {_text(low)}"
+            )
         if q[k] > high:
-            reasons.append(f"{joint} q {_text(q[k])} rad is above position_max_rad {_text(high)}")
+            reasons.append(
+                f"{joint} q {_text(q[k])} rad is above joint_position_max_rad {_text(high)}"
+            )
 
-    # Tool box: each coordinate of the tool point between its min and max.
+    # Task-space box: each coordinate of the tool point between its min and max.
     tool_xyz_m = fk_tcp(q)[:3, 3]
     box_m = {
-        "x": (limits.workspace_x_min_m, limits.workspace_x_max_m),
-        "y": (limits.workspace_y_min_m, limits.workspace_y_max_m),
-        "z": (limits.workspace_z_min_m, limits.workspace_z_max_m),
+        "x": (limits.task_space_x_min_m, limits.task_space_x_max_m),
+        "y": (limits.task_space_y_min_m, limits.task_space_y_max_m),
+        "z": (limits.task_space_z_min_m, limits.task_space_z_max_m),
     }
     for i, (axis, (low, high)) in enumerate(box_m.items()):
         value = tool_xyz_m[i]
         if value < low:
             reasons.append(
-                f"tool {axis} {_text(value)} m is below workspace_{axis}_min_m {_text(low)}"
+                f"tool {axis} {_text(value)} m is below task_space_{axis}_min_m {_text(low)}"
             )
         if value > high:
             reasons.append(
-                f"tool {axis} {_text(value)} m is above workspace_{axis}_max_m {_text(high)}"
+                f"tool {axis} {_text(value)} m is above task_space_{axis}_max_m {_text(high)}"
             )
 
-    # Tool radius from base_link's z axis: outside the base keep-out, inside the reach.
+    # Task-space tool radius from base_link's z axis: outside base keep-out, inside reach.
     radius_m = math.hypot(tool_xyz_m[0], tool_xyz_m[1])
-    keepout_m, reach_m = limits.workspace_base_keepout_radius_m, limits.workspace_reach_max_m
+    keepout_m, reach_m = limits.task_space_base_keepout_radius_m, limits.task_space_reach_max_m
     if radius_m < keepout_m:
         reasons.append(
             f"tool radius {_text(radius_m)} m is below "
-            f"workspace_base_keepout_radius_m {_text(keepout_m)}"
+            f"task_space_base_keepout_radius_m {_text(keepout_m)}"
         )
     if radius_m > reach_m:
         reasons.append(
-            f"tool radius {_text(radius_m)} m is above workspace_reach_max_m {_text(reach_m)}"
+            f"tool radius {_text(radius_m)} m is above task_space_reach_max_m {_text(reach_m)}"
         )
 
-    # Joint floor: the tool point alone misses poses where the elbow or wrist dips low,
-    # for example joint 4 below the floor while the tool is high (sub-plan 05a, section 2).
-    floor_m = limits.workspace_joint_z_min_m
-    origins_z_m = joint_origins_m(q)[_FLOOR_FIRST_JOINT - 1 :, 2]  # row k - 1 is joint k
-    for joint_number, z in enumerate(origins_z_m, start=_FLOOR_FIRST_JOINT):
+    # Arm-clearance floor: the tool point alone misses poses where the elbow or wrist dips
+    # low, for example joint 4 below the floor while the tool is high (sub-plan 05a, §2).
+    floor_m = limits.arm_clearance_joint_z_min_m
+    origins_z_m = joint_origins_m(q)[FLOOR_FIRST_JOINT - 1 :, 2]  # row k - 1 is joint k
+    for joint_number, z in enumerate(origins_z_m, start=FLOOR_FIRST_JOINT):
         if z < floor_m:
             reasons.append(
                 f"joint{joint_number} origin z {_text(z)} m is below "
-                f"workspace_joint_z_min_m {_text(floor_m)}"
+                f"arm_clearance_joint_z_min_m {_text(floor_m)}"
             )
 
-    # Gravity feed-forward at q (ADR-0006: computed at the commanded q, never clamped).
+    # Joint-space gravity feed-forward at q (ADR-0006: at commanded q, never clamped).
     gravity_nm = gravity_torque_nm(q)
     for k in range(N_JOINTS):
-        cap = limits.gravity_ff_max_nm[k]
+        cap = limits.joint_gravity_ff_max_nm[k]
         if abs(gravity_nm[k]) > cap:
             reasons.append(
                 f"joint{k + 1} gravity feed-forward {_text(gravity_nm[k])} N*m is beyond "
-                f"gravity_ff_max_nm {_text(cap)} in magnitude"
+                f"joint_gravity_ff_max_nm {_text(cap)} in magnitude"
             )
 
     return reasons
@@ -173,9 +174,10 @@ def _target_reasons(q: np.ndarray, limits: RobotLimits) -> list[str]:
 def check_target(q_rad: np.ndarray, limits: RobotLimits) -> None:
     """Refuse a target pose that breaks any limit.
 
-    Checks the joint ranges; the tool point inside the workspace box; the tool radius
-    from ``base_link``'s z axis between the base keep-out and the reach; the origins of
-    joints 3-6 at or above the joint floor; and the gravity feed-forward within its cap.
+    Checks the joint-space ranges; the tool point inside the task-space box; the tool
+    radius from ``base_link``'s z axis between the base keep-out and the reach; the
+    origins of joints 3-6 at or above the arm-clearance floor; and the joint-space
+    gravity feed-forward within its cap.
 
     Parameters
     ----------
@@ -284,9 +286,9 @@ def check_waypoint(
 
     reasons = _target_reasons(q_next, limits)
 
-    # Joint speed and acceleration, joint by joint.
-    v_max = limits.velocity_max_rad_s
-    a_max = limits.acceleration_max_rad_s2
+    # Joint-space speed and acceleration, joint by joint.
+    v_max = limits.joint_velocity_max_rad_s
+    a_max = limits.joint_acceleration_max_rad_s2
     commanded_speed = np.abs(dq_next)
     step_speed = np.abs(q_next - q_prev) / dt
     acceleration = np.abs(dq_next - dq_prev) / dt
@@ -295,25 +297,25 @@ def check_waypoint(
         if commanded_speed[k] > v_max[k]:
             reasons.append(
                 f"{joint} commanded speed |dq_next| {_text(commanded_speed[k])} rad/s is above "
-                f"velocity_max_rad_s {_text(v_max[k])}"
+                f"joint_velocity_max_rad_s {_text(v_max[k])}"
             )
         if step_speed[k] > v_max[k]:
             reasons.append(
                 f"{joint} step speed |q_next - q_prev| / dt {_text(step_speed[k])} rad/s is "
-                f"above velocity_max_rad_s {_text(v_max[k])}"
+                f"above joint_velocity_max_rad_s {_text(v_max[k])}"
             )
         if acceleration[k] > a_max[k]:
             reasons.append(
                 f"{joint} acceleration |dq_next - dq_prev| / dt {_text(acceleration[k])} "
-                f"rad/s^2 is above acceleration_max_rad_s2 {_text(a_max[k])}"
+                f"rad/s^2 is above joint_acceleration_max_rad_s2 {_text(a_max[k])}"
             )
 
-    # Tool speed (chord speed, D4).
+    # Task-space tool speed (chord speed, D4).
     tool_speed = tool_speed_m_s(q_prev, q_next, dt)
-    if tool_speed > limits.tcp_speed_max_m_s:
+    if tool_speed > limits.task_space_tcp_speed_max_m_s:
         reasons.append(
             f"tool speed {_text(tool_speed)} m/s is above "
-            f"tcp_speed_max_m_s {_text(limits.tcp_speed_max_m_s)}"
+            f"task_space_tcp_speed_max_m_s {_text(limits.task_space_tcp_speed_max_m_s)}"
         )
 
     if reasons:

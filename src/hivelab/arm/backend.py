@@ -16,18 +16,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-N_JOINTS = 6  # joints 1-6 of the B601-RS; the gripper is not part of M1
-
-# RobStride wire-encoding bounds from motorbridge 0.6.1 (refs/code/motorbridge@7aabc98,
-# motor_vendors/robstride/src/motor.rs): RS06 on joints 1-3, RS00 on joints 4-6. These
-# are CAN-packet encoding ceilings, not safety limits (which live in robot_limits.csv);
-# motorbridge clamps silently beyond them, so every backend refuses out-of-range values
-# before they can reach the wire.
-PROTOCOL_Q_MAX_RAD = np.full(N_JOINTS, 4.0 * math.pi, dtype=np.float64)
-PROTOCOL_DQ_MAX_RAD_S = np.array([50.0, 50.0, 50.0, 33.0, 33.0, 33.0], dtype=np.float64)
-PROTOCOL_TAU_MAX_NM = np.array([36.0, 36.0, 36.0, 14.0, 14.0, 14.0], dtype=np.float64)
-for _protocol_bound in (PROTOCOL_Q_MAX_RAD, PROTOCOL_DQ_MAX_RAD_S, PROTOCOL_TAU_MAX_NM):
-    _protocol_bound.flags.writeable = False
+from hivelab.constants import N_JOINTS
 
 _FLOAT_FIELDS = ("q_rad", "torque_nm", "temp_c", "age_s")
 _INT_FIELDS = ("seq", "fault_flags")

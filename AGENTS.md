@@ -26,9 +26,10 @@ Can a low-cost, vision-guided workstation built around the Seeed reBot B601-RS a
 - The unit goes in the name: `q_rad`, `v_max_rad_s`, `tcp_xyz_m`, `volume_ul`, `conc_mol_l`, `temp_c`.
 - Degrees only at the edges (LeRobot adapter, human-facing output), converted in one place.
 - `T_a_b` is the pose of frame b in frame a (4x4 homogeneous, metres). The base frame is the URDF `base_link`.
+- Robotics naming follows Lynch & Park (*Modern Robotics*, 2017, §2.5 & Ch. 10): *joint space* (`joint_*`, joint coordinates q₁…q₆), *task space* (`task_space_*`, tool-frame pose and velocity), and *arm clearance* (`arm_clearance_*`, intermediate-joint obstacle clearance). Reserve *workspace* strictly for the robot's physical reachable set, never for a chosen limit region.
 
 ## Scientific rules for this project
-- tests/known_answers/ is the source of truth: agents may add tests around it, never change expected values.
+- Three-bucket constants rule: (1) human safety limits and bench measurements live only in `tests/known_answers/*.csv` (agents may add tests around them, never change expected values); (2) fixed station, hardware and physical constants live only in `src/hivelab/constants.py` (never redefined or re-exported in feature modules); (3) pure mathematical identities and algorithm-local guards stay private next to their formula.
 - Every function that computes a quantity gets a known-answer or invariant test.
 - Units in names and docstrings; physical constants with their source.
 - Fail loudly: no silent fallbacks; report counts of dropped or filled values.
@@ -36,7 +37,7 @@ Can a low-cost, vision-guided workstation built around the Seeed reBot B601-RS a
 
 ## Robot safety rules
 - Every motion command passes through `hivelab.safety` (one gate), and only the arm backend talks to motorbridge.
-- Safety limits (joint ranges, speeds, workspace, gripper torque, stop behaviour) come from the human (tests/known_answers/robot_limits.csv), never from a guess, the URDF or Seeed defaults.
+- Safety limits (joint ranges, speeds, task-space and arm-clearance bounds, gripper torque, stop behaviour) come from the human (tests/known_answers/robot_limits.csv), never from a guess, the URDF or Seeed defaults.
 - Fail closed: stale feedback, a timeout, a limit breach or an unknown state stops motion and raises. Never clamp a target into range silently.
 - Never set motor zero, write motor IDs or motor parameters, run `lerobot-calibrate`, or use a `motorbridge-cli` command that enables motors. The human does these in MotorBridge Studio.
 - Never call the Seeed LeRobot follower's `disconnect()` or `safe_zero()` with labware on the deck: they drive the arm to zero with no collision check.
@@ -44,4 +45,4 @@ Can a low-cost, vision-guided workstation built around the Seeed reBot B601-RS a
 
 ## Workflow
 - Who does what: agent-roles skill. Plans: handoff-plan skill. Science review: sci-review skill on sci- branches.
-- Anything that changes motion limits, speeds, workspace bounds, calibration or stop behaviour is a sci- branch.
+- Anything that changes motion limits, speeds, task-space or arm-clearance bounds, calibration or stop behaviour is a sci- branch.
