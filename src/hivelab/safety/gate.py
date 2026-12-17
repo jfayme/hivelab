@@ -10,7 +10,7 @@ the human's ``robot_limits.csv``; no limit is written here. Each bound is applie
 exactly as written: inclusive, with no tolerance, and nothing is ever clamped. The
 definitions are the ones the limits were decided with (2026-12-14 limits analysis,
 ``passes()`` in ``notebooks/limits-check-2026-12-14/arm_model.py``): the tool radius is
-measured from ``base_link``'s z axis, and the joint floor applies to the origins of
+measured from ``base_link``'s z axis, and the arm-clearance floor applies to the origins of
 joints 3-6.
 
 Two kinds of error, by cause (sub-plan 05a, D5):

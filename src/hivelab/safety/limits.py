@@ -122,9 +122,13 @@ def _problem_list(title: str, problems: list[str]) -> str:
 class RobotLimits:
     """The station's safety limits, as set by the human in ``robot_limits.csv``.
 
-    Each field is one CSV row: ``input`` and ``quantity`` joined, with the unit last.
-    The per-joint rows are (6,) float arrays, joints 1-6 in order, copied in and
-    read-only; the scalars are stored as ``float``. Build it with ``load_limits``. A
+    Each scalar field is one CSV row, ``input`` and ``quantity`` joined with the unit
+    last (``task_space,x_min`` gives ``task_space_x_min_m``), stored as ``float``. Each
+    per-joint field gathers the rows of joints 1-6 into a (6,) float array, in joint
+    order, copied in and read-only. Joint-space limits take the prefix ``joint_``
+    (``jointN,position_min`` gives ``joint_position_min_rad``); the MIT gains and the
+    park pose keep their own names (``mit_kp_nm_per_rad``, ``park_pose_rad``). Build it
+    with ``load_limits``. A
     direct construction (in tests) runs the same type and consistency checks, but its
     ``sha256`` then describes no file.
 

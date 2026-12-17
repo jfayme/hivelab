@@ -187,7 +187,7 @@ def test_seeded_moves_all_pass_check_waypoint() -> None:
             for row in q_traj:
                 check_target(row, limits)
         except SafetyViolation:
-            # Straight joint paths may cross workspace boundaries (D4); skip those here.
+            # Straight joint paths may break a target check (D4); skip those here.
             continue
 
         _assert_all_waypoints_pass_gate(q_start, q_traj, dq_traj, limits)
