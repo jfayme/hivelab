@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from hivelab.arm.backend import StopBehaviour, checked_joint_array
-from hivelab.constants import N_JOINTS
+from hivelab.constants import N_JOINTS, RUNLOG_COMMIT_PERIOD_S
 
 # With the editable install of environment.yml ("-e ."), this module stays inside the
 # repository, three folders below its root (src/hivelab/safety/).
@@ -55,6 +55,7 @@ _SCALAR_ROWS = {
     ("arm_clearance", "joint_z_min"): ("arm_clearance_joint_z_min_m", "m"),
     ("park", "z_clear"): ("park_z_clear_m", "m"),
     ("settle", "joint_error_max"): ("settle_joint_error_max_rad", "rad"),
+    ("settle", "timeout_s"): ("settle_timeout_s", "s"),
     ("tracking", "joint_error_max"): ("tracking_joint_error_max_rad", "rad"),
     ("tracking", "grace_s"): ("tracking_grace_s", "s"),
     ("feedback", "age_max"): ("feedback_age_max_s", "s"),
@@ -64,6 +65,7 @@ _SCALAR_ROWS = {
     ("motor", "temperature_park_and_cool"): ("motor_temperature_park_and_cool_c", "degC"),
     ("motor", "temperature_final"): ("motor_temperature_final_c", "degC"),
     ("motor", "temperature_resume"): ("motor_temperature_resume_c", "degC"),
+    ("runlog", "writer_lag_max"): ("runlog_writer_lag_max_s", "s"),
 }
 
 # Rows that count readings (sub-plan 05b, D10): (input, quantity) -> field. They are
@@ -111,11 +113,13 @@ _POSITIVE_FIELDS = (
     "task_space_reach_max_m",
     "task_space_base_keepout_radius_m",
     "settle_joint_error_max_rad",
+    "settle_timeout_s",
     "tracking_joint_error_max_rad",
     "tracking_grace_s",
     "feedback_age_max_s",
     "feedback_jump_max_rad",
     "feedback_speed_max_rad_s",
+    "runlog_writer_lag_max_s",
 )
 
 # The temperature ladder, lowest first; out of order, a stage would be skipped.
@@ -178,6 +182,7 @@ class RobotLimits:
     arm_clearance_joint_z_min_m: float
     park_z_clear_m: float
     settle_joint_error_max_rad: float
+    settle_timeout_s: float
     tracking_joint_error_max_rad: float
     tracking_grace_s: float
     feedback_age_max_s: float
@@ -189,6 +194,7 @@ class RobotLimits:
     motor_temperature_park_and_cool_c: float
     motor_temperature_final_c: float
     motor_temperature_resume_c: float
+    runlog_writer_lag_max_s: float
     fault_stop_behaviour: StopBehaviour
     # Provenance.
     sha256: str  # hex digest of the file's bytes: the same bytes that were parsed
@@ -299,6 +305,15 @@ class RobotLimits:
                     f"joint{k + 1}: feedback_speed_max_rad_s {speed_max} is not above "
                     f"joint_velocity_max_rad_s {cap}"
                 )
+
+        # A healthy writer commits every RUNLOG_COMMIT_PERIOD_S, so a row can wait up to
+        # about that long; a lag limit at or below it would stop every run (08a, D2).
+        lag_max = self.runlog_writer_lag_max_s
+        if not lag_max > RUNLOG_COMMIT_PERIOD_S:
+            problems.append(
+                f"runlog_writer_lag_max_s {lag_max} is not above "
+                f"RUNLOG_COMMIT_PERIOD_S {RUNLOG_COMMIT_PERIOD_S}"
+            )
 
         for lower, upper in itertools.pairwise(_TEMPERATURE_LADDER):
             low, high = getattr(self, lower), getattr(self, upper)

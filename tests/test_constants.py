@@ -29,13 +29,14 @@ def _syntax_tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def test_the_module_holds_exactly_the_nine_station_constants() -> None:
+def test_the_module_holds_exactly_the_ten_station_constants() -> None:
     assert _CONSTANT_NAMES == {
         "N_JOINTS",
         "JOINT_NAMES",
         "TCP_FRAME",
         "GRAVITY_M_S2",
         "CONTROL_PERIOD_S",
+        "RUNLOG_COMMIT_PERIOD_S",
         "PROTOCOL_Q_MAX_RAD",
         "PROTOCOL_DQ_MAX_RAD_S",
         "PROTOCOL_TAU_MAX_NM",

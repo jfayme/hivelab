@@ -35,6 +35,11 @@ GRAVITY_M_S2 = 9.81
 # 50 Hz MIT streaming control period, in s (ADR-0006 design constant, decided 2026-12-14).
 CONTROL_PERIOD_S = 0.02
 
+# Commit period of the run log's writer thread, in s: it commits the queued rows once per
+# period, so a crash or a power cut loses at most about this much of the log (sub-plan 05b,
+# D11 Option A, approved 2026-12-17 as R7; sub-plan 08a, D2).
+RUNLOG_COMMIT_PERIOD_S = 1.0
+
 # First joint (1-based joint number: joint3..joint6, so 0-based index FLOOR_FIRST_JOINT - 1)
 # checked against arm_clearance_joint_z_min_m. Joint 1 turns about the vertical z axis, so
 # the origins of joints 1 and 2 have fixed height on the base (ReBot_Arm_RS.urdf; 2026-12-14
