@@ -2,6 +2,7 @@
 
 import csv
 import dataclasses
+import math
 from pathlib import Path
 
 import numpy as np
@@ -9,12 +10,17 @@ import pytest
 
 from hivelab.arm.backend import (
     N_JOINTS,
+    PROTOCOL_DQ_MAX_RAD_S,
+    PROTOCOL_Q_MAX_RAD,
+    PROTOCOL_TAU_MAX_NM,
     ArmBackend,
+    ArmBackendError,
     FaultClass,
     JointState,
     StopBehaviour,
     checked_joint_array,
 )
+from hivelab.safety.limits import load_limits
 
 _KNOWN_ANSWERS_DIR = Path(__file__).resolve().parent / "known_answers"
 _FLOAT_FIELD_NAMES = ("q_rad", "torque_nm", "temp_c", "age_s")
@@ -325,3 +331,54 @@ def test_checked_joint_array_rejects_longdouble_when_wider_than_float64() -> Non
     wide = np.zeros(N_JOINTS, dtype=np.longdouble)
     with pytest.raises(TypeError):
         checked_joint_array("q_rad", wide)
+
+
+# --- Step 07 (D5, D6): the backend error type and the protocol ranges --------------------
+
+
+def test_arm_backend_error_is_distinct_from_caller_errors() -> None:
+    # D5: the session must tell "the backend cannot do it" from its own bug (RuntimeError)
+    # or a bad argument (ValueError, TypeError), so it may not be a subclass of any of them.
+    assert issubclass(ArmBackendError, Exception)
+    assert not issubclass(ArmBackendError, (RuntimeError, ValueError, TypeError, OSError))
+    with pytest.raises(ArmBackendError, match="adapter unplugged"):
+        raise ArmBackendError("adapter unplugged")
+
+
+@pytest.mark.parametrize("method_name", ["read_state", "enable", "command_position", "stop"])
+def test_every_backend_method_names_arm_backend_error_in_its_docstring(method_name: str) -> None:
+    assert "ArmBackendError" in getattr(ArmBackend, method_name).__doc__
+
+
+def test_protocol_ranges_are_the_motorbridge_0_6_1_values() -> None:
+    # Source: motorbridge 0.6.1, commit 7aabc98, motor_vendors/robstride/src/motor.rs
+    # (sub-plan 07, section 2). RS06 drives joints 1-3 and RS00 joints 4-6.
+    np.testing.assert_array_equal(PROTOCOL_Q_MAX_RAD, np.full(N_JOINTS, 4.0 * math.pi))
+    np.testing.assert_array_equal(PROTOCOL_DQ_MAX_RAD_S, [50.0, 50.0, 50.0, 33.0, 33.0, 33.0])
+    np.testing.assert_array_equal(PROTOCOL_TAU_MAX_NM, [36.0, 36.0, 36.0, 14.0, 14.0, 14.0])
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [PROTOCOL_Q_MAX_RAD, PROTOCOL_DQ_MAX_RAD_S, PROTOCOL_TAU_MAX_NM],
+    ids=["q", "dq", "tau"],
+)
+def test_protocol_ranges_are_read_only_float64_arrays_of_six_positive_values(
+    bound: np.ndarray,
+) -> None:
+    assert bound.shape == (N_JOINTS,)
+    assert bound.dtype == np.float64
+    assert np.all(np.isfinite(bound))
+    assert np.all(bound > 0.0)
+    assert not bound.flags.writeable
+    with pytest.raises(ValueError):
+        bound[0] = 1.0
+
+
+def test_protocol_ranges_lie_far_above_every_safety_limit() -> None:
+    # They are encoding ranges, not safety limits: a value that reaches them is a bug upstream.
+    limits = load_limits()
+    assert np.all(limits.position_max_rad < PROTOCOL_Q_MAX_RAD)
+    assert np.all(-limits.position_min_rad < PROTOCOL_Q_MAX_RAD)
+    assert np.all(limits.velocity_max_rad_s < PROTOCOL_DQ_MAX_RAD_S)
+    assert np.all(limits.gravity_ff_max_nm < PROTOCOL_TAU_MAX_NM)
