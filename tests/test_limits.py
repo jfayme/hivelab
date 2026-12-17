@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from hivelab.arm.backend import StopBehaviour
-from hivelab.constants import N_JOINTS
+from hivelab.constants import N_JOINTS, RUNLOG_COMMIT_PERIOD_S
 from hivelab.safety.limits import LIMITS_PATH, RobotLimits, load_limits
 
 _PER_JOINT_QUANTITY_TO_FIELD = {
@@ -604,3 +604,52 @@ def test_speed_max_must_strictly_exceed_every_joint_velocity_cap(tmp_path: Path)
         ValueError, match=r"joint4.*feedback_speed_max_rad_s.*joint_velocity_max_rad_s"
     ):
         dataclasses.replace(base, joint_velocity_max_rad_s=raised_caps)
+
+
+def test_settle_timeout_and_writer_lag_load_as_floats_matching_csv() -> None:
+    """settle,timeout_s and runlog,writer_lag_max load as floats matching CSV (08a Part A)."""
+    limits = load_limits()
+    _, rows = _read_real_csv_table()
+
+    expected_settle = float(rows[_row_index(rows, "settle", "timeout_s")][2])
+    expected_lag = float(rows[_row_index(rows, "runlog", "writer_lag_max")][2])
+
+    assert type(limits.settle_timeout_s) is float
+    assert type(limits.runlog_writer_lag_max_s) is float
+    assert limits.settle_timeout_s == expected_settle
+    assert limits.runlog_writer_lag_max_s == expected_lag
+
+
+@pytest.mark.parametrize(
+    ("input_name", "quantity", "field_name"),
+    [
+        ("settle", "timeout_s", "settle_timeout_s"),
+        ("runlog", "writer_lag_max", "runlog_writer_lag_max_s"),
+    ],
+)
+def test_settle_timeout_and_writer_lag_reject_zero_negative_and_wrong_unit(
+    tmp_path: Path, input_name: str, quantity: str, field_name: str
+) -> None:
+    """settle,timeout_s and runlog,writer_lag_max refuse 0, negative, and wrong unit (08a)."""
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, input_name, quantity)][4] = "ms"
+    wrong_unit = _write_csv(tmp_path / f"wrong_unit_{quantity}.csv", header, rows)
+    with pytest.raises(ValueError, match=rf"{input_name},{quantity}.*unit"):
+        load_limits(wrong_unit)
+
+    for bad_value in ("0", "-1.0"):
+        header, rows = _read_real_csv_table()
+        rows[_row_index(rows, input_name, quantity)][2] = bad_value
+        path = _write_csv(tmp_path / f"bad_{quantity}_{bad_value}.csv", header, rows)
+        with pytest.raises(ValueError, match=field_name):
+            load_limits(path)
+
+
+def test_writer_lag_max_must_strictly_exceed_commit_period(tmp_path: Path) -> None:
+    """runlog,writer_lag_max at or below RUNLOG_COMMIT_PERIOD_S is refused (08a D2)."""
+    for bad_lag in (RUNLOG_COMMIT_PERIOD_S, float(np.nextafter(RUNLOG_COMMIT_PERIOD_S, 0.0))):
+        header, rows = _read_real_csv_table()
+        rows[_row_index(rows, "runlog", "writer_lag_max")][2] = repr(bad_lag)
+        path = _write_csv(tmp_path / "lag_not_above_commit.csv", header, rows)
+        with pytest.raises(ValueError, match=r"runlog_writer_lag_max_s.*RUNLOG_COMMIT_PERIOD_S"):
+            load_limits(path)
