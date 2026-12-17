@@ -4,7 +4,8 @@
 (AGENTS.md). ``load_limits`` checks the file's structure: the header, the exact set of
 rows, units, tolerances and provenance. ``RobotLimits`` checks that the values agree
 with each other. Any problem raises; nothing is clamped, defaulted or skipped. Units
-are in the field names: rad, rad/s, rad/s², m, m/s, N·m, s and °C.
+are in the field names: rad, rad/s, rad/s², m, m/s, N·m, s and °C. Two rows count
+readings (unit ``count``) and are whole numbers.
 """
 
 import csv
@@ -64,6 +65,14 @@ _SCALAR_ROWS = {
     ("motor", "temperature_resume"): ("motor_temperature_resume_c", "degC"),
 }
 
+# Rows that count readings (sub-plan 05b, D10): (input, quantity) -> field. They are
+# written as whole numbers and stored as int, so "1.0" or "1.5" in the CSV is refused.
+_COUNT_UNIT = "count"
+_COUNT_ROWS = {
+    ("feedback", "bad_in_a_row_max"): "feedback_bad_in_a_row_max",
+    ("feedback", "startup_readings_min"): "feedback_startup_readings_min",
+}
+
 # The stop behaviour is a word, not a number: its unit column lists the allowed words.
 _STOP_KEY = ("fault", "stop_behaviour")
 
@@ -79,12 +88,15 @@ def _numeric_row_table() -> dict[tuple[str, str], tuple[str, int | None, str]]:
         table[("park_pose", joint)] = ("park_pose_rad", joint_index, "rad")
     for key, (field, unit) in _SCALAR_ROWS.items():
         table[key] = (field, None, unit)
+    for key, field in _COUNT_ROWS.items():
+        table[key] = (field, None, _COUNT_UNIT)
     return table
 
 
 _NUMERIC_ROWS = _numeric_row_table()
 _PER_JOINT_FIELDS = (*[field for field, _ in _PER_JOINT_ROWS.values()], "park_pose_rad")
 _SCALAR_FIELDS = tuple(field for field, _ in _SCALAR_ROWS.values())
+_COUNT_FIELDS = tuple(_COUNT_ROWS.values())
 
 # Caps, gains and tolerances that must be strictly positive: a zero or negative value is
 # a typo (kd = 0, for example, would make DAMP drop the arm instead of letting it sink).
@@ -127,16 +139,16 @@ class RobotLimits:
     per-joint field gathers the rows of joints 1-6 into a (6,) float array, in joint
     order, copied in and read-only. Joint-space limits take the prefix ``joint_``
     (``jointN,position_min`` gives ``joint_position_min_rad``); the MIT gains and the
-    park pose keep their own names (``mit_kp_nm_per_rad``, ``park_pose_rad``). Build it
-    with ``load_limits``. A
+    park pose keep their own names (``mit_kp_nm_per_rad``, ``park_pose_rad``). The two
+    count fields (unit ``count``) are stored as ``int``. Build it with ``load_limits``. A
     direct construction (in tests) runs the same type and consistency checks, but its
     ``sha256`` then describes no file.
 
     Raises
     ------
     TypeError
-        If a number field holds bool or non-numeric values, or ``fault_stop_behaviour``
-        is not a ``StopBehaviour``.
+        If a number field holds bool or non-numeric values, a count field is not an
+        integer, or ``fault_stop_behaviour`` is not a ``StopBehaviour``.
     ValueError
         If a per-joint field does not have shape (6,), or if values contradict each
         other; every contradiction is listed in one error.
@@ -168,6 +180,8 @@ class RobotLimits:
     tracking_grace_s: float
     feedback_age_max_s: float
     feedback_jump_max_rad: float
+    feedback_bad_in_a_row_max: int  # bad readings in a row a motor may send; one more stops
+    feedback_startup_readings_min: int  # distinct readings the startup consensus needs
     motor_temperature_warn_c: float
     motor_temperature_park_and_cool_c: float
     motor_temperature_final_c: float
@@ -194,6 +208,13 @@ class RobotLimits:
             if isinstance(value, bool) or not isinstance(value, numbers.Real):
                 raise TypeError(f"{name} must be a real number, got {value!r}")
             object.__setattr__(self, name, float(value))
+        # A count is a whole number of readings: 1.0 or True would hide a typo or a bug,
+        # so only integers are accepted (NumPy integers included, bool not).
+        for name in _COUNT_FIELDS:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise TypeError(f"{name} must be an integer, got {value!r}")
+            object.__setattr__(self, name, int(value))
         if not isinstance(self.fault_stop_behaviour, StopBehaviour):
             raise TypeError(
                 f"fault_stop_behaviour must be a StopBehaviour, got {self.fault_stop_behaviour!r}"
@@ -269,6 +290,19 @@ class RobotLimits:
             low, high = getattr(self, lower), getattr(self, upper)
             if not low < high:
                 problems.append(f"{lower} {low} is not below {upper} {high}")
+
+        # 0 bad readings in a row is the strictest setting (the first bad one stops); a
+        # negative count is a typo. A consensus needs at least two readings to compare:
+        # one reading alone could itself be the bad one (foundation.md section 6).
+        if self.feedback_bad_in_a_row_max < 0:
+            problems.append(
+                f"feedback_bad_in_a_row_max must be 0 or more, got {self.feedback_bad_in_a_row_max}"
+            )
+        if self.feedback_startup_readings_min < 2:
+            problems.append(
+                "feedback_startup_readings_min must be 2 or more, "
+                f"got {self.feedback_startup_readings_min}"
+            )
         return problems
 
 
@@ -279,6 +313,14 @@ def _finite_float(text: str) -> float | None:
     except ValueError:
         return None
     return value if math.isfinite(value) else None
+
+
+def _whole_number(text: str) -> int | None:
+    """Return text as an int if it is written as a whole number, or None if it is not."""
+    # int() alone also accepts " 1" and "1_000"; float() would accept "1.0" and "1e0".
+    if re.fullmatch(r"[+-]?[0-9]+", text) is None:
+        return None
+    return int(text)
 
 
 def _is_iso_date(text: str) -> bool:
@@ -322,6 +364,11 @@ def _read_row(key: tuple[str, str], row: dict[str, str]) -> tuple[object, list[s
     unit = _NUMERIC_ROWS[key][2]
     if row["unit"] != unit:
         problems.append(f"unit must be {unit!r}, got {row['unit']!r}")
+    if unit == _COUNT_UNIT:
+        count = _whole_number(row["expected"])
+        if count is None:
+            problems.append(f"value must be a whole number, got {row['expected']!r}")
+        return count, problems
     value = _finite_float(row["expected"])
     if value is None:
         problems.append(f"value must be a finite number, got {row['expected']!r}")
@@ -347,8 +394,9 @@ def load_limits(path: Path = LIMITS_PATH) -> RobotLimits:
         If the file does not exist.
     ValueError
         If the header differs; otherwise one error listing every problem found: a
-        missing, duplicate, unknown or ragged row, a blank or non-finite value, a wrong
-        unit, a nonzero tolerance, missing provenance, or contradicting values.
+        missing, duplicate, unknown or ragged row, a blank or non-finite value, a count
+        that is not a whole number, a wrong unit, a nonzero tolerance, missing
+        provenance, or contradicting values.
     """
     path = Path(path).resolve()
 

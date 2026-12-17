@@ -1,0 +1,448 @@
+"""Safety gate, second half: judge every reading of the arm before anything uses it.
+
+Every motion command passes through ``hivelab.safety`` (AGENTS.md). ``gate.py`` checks
+what the controller is about to command; this module judges what the motors report
+(sub-plan 05b). ``start_feedback`` builds the first trusted history from successive
+readings, the startup consensus (D9). ``check_state`` judges each later reading against
+the history and returns the next one, which the caller passes back in (D3). Inc 8a
+(``move_joints``) and Inc 8b (the session) call them on every cycle.
+
+Per motor, a status frame is judged once, when its sequence number advances (D4). It is
+bad if a value is NaN or infinite, or if its angle is more than ``feedback_jump_max_rad``
+from the last good angle. A bad frame is counted and none of its values is used, because
+they all arrive in the same CAN frame. One bad frame is a warning; more than
+``feedback_bad_in_a_row_max`` in a row is a fault. The feedback age is checked on every
+call (D5), the temperature ladder and the fault flags on each motor's latest good frame
+(D6). The measured-speed watch comes in Inc 5c.
+
+Every limit comes from the ``RobotLimits`` passed in; no limit is written here. Bounds
+are inclusive: an age or a jump exactly at its limit passes, and a temperature exactly at
+a level has reached it.
+
+Errors (D7):
+
+- ``SafetyViolation``: one per call, listing every reason, with the most severe class:
+  ``BACKSTOP`` (125 °C), then ``STOP_AND_ALERT`` (a stale or corrupt age, a sequence
+  going backwards, too many bad frames in a row, fault flags), then ``SAFE_PARK``
+  (90 °C). No history is returned, so the caller keeps its own and a fault that persists
+  raises again on the next call.
+- ``ValueError`` or ``TypeError``: the call itself is malformed, a bug in the caller.
+
+Warnings (a single bad frame, 75 °C, 90 °C while parking) are returned, one line each.
+"""
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from hivelab.arm.backend import FaultClass, JointState, checked_joint_array
+from hivelab.constants import JOINT_NAMES, N_JOINTS
+from hivelab.safety.gate import SafetyViolation, _text
+from hivelab.safety.limits import RobotLimits
+
+# Fault classes, most severe first (D7): an error carries the first one present.
+_SEVERITY = (FaultClass.BACKSTOP, FaultClass.STOP_AND_ALERT, FaultClass.SAFE_PARK)
+
+_HISTORY_FLOAT_FIELDS = ("last_good_q_rad", "last_good_frame_time_s")
+_HISTORY_INT_FIELDS = ("last_seq", "bad_in_a_row", "bad_total")
+
+_Fault = tuple[FaultClass, str]
+
+
+@dataclass(frozen=True, eq=False)
+class FeedbackHistory:
+    """What ``check_state`` remembers per motor between readings; arrays (6,), read-only.
+
+    Start one with ``start_feedback``; each ``check_state`` call returns the next. A
+    direct construction (in tests) runs the same checks. The arrays are copied in and
+    stored read-only.
+
+    Attributes
+    ----------
+    last_good_q_rad : np.ndarray
+        Angle of each motor's last good frame, float, finite, in rad.
+    last_good_frame_time_s : np.ndarray
+        Host time at which that frame arrived (``read_time_s - age_s``), float, finite,
+        in s. Kept for the measured-speed watch of Inc 5c.
+    last_seq : np.ndarray
+        Sequence number of the last frame judged, good or bad, integer >= 0.
+    bad_in_a_row : np.ndarray
+        Bad frames since the last good one, integer >= 0.
+    bad_total : np.ndarray
+        Bad frames since the history started, integer, at least ``bad_in_a_row``.
+
+    Raises
+    ------
+    TypeError
+        If a float field holds bool or non-numeric values, or an integer field holds
+        anything but integers.
+    ValueError
+        If an array does not have shape (6,), a float is NaN or infinite, an integer is
+        negative, or ``bad_in_a_row`` exceeds ``bad_total`` on a motor.
+    """
+
+    last_good_q_rad: np.ndarray
+    last_good_frame_time_s: np.ndarray
+    last_seq: np.ndarray
+    bad_in_a_row: np.ndarray
+    bad_total: np.ndarray
+
+    def __post_init__(self) -> None:
+        """Check every field and store read-only copies of the arrays."""
+        # The dataclass is frozen, so the checked copies are stored with object.__setattr__.
+        for name in _HISTORY_FLOAT_FIELDS:
+            array = checked_joint_array(name, getattr(self, name))
+            if not np.all(np.isfinite(array)):
+                raise ValueError(f"{name} must be finite, got {array}")
+            array.flags.writeable = False
+            object.__setattr__(self, name, array)
+        for name in _HISTORY_INT_FIELDS:
+            array = checked_joint_array(name, getattr(self, name), integer=True)
+            if np.any(array < 0):
+                raise ValueError(f"{name} must be 0 or more, got {array}")
+            array.flags.writeable = False
+            object.__setattr__(self, name, array)
+
+        # Each bad frame in a row is also one of the bad frames in total.
+        if np.any(self.bad_in_a_row > self.bad_total):
+            raise ValueError(f"bad_in_a_row {self.bad_in_a_row} exceeds bad_total {self.bad_total}")
+
+
+def _age_problem(joint: str, age_s: float, limits: RobotLimits) -> str | None:
+    """Return why one motor's feedback age fails (D5), or None if 0 < age <= the limit."""
+    # NaN fails every comparison, so "not age_s > 0" catches NaN as well as 0 and below;
+    # the contract never reports an age of 0. inf, a motor that never reported, is stale.
+    if not age_s > 0:
+        return f"{joint} feedback age {_text(age_s)} s is not positive (corrupt)"
+    if age_s > limits.feedback_age_max_s:
+        return (
+            f"{joint} feedback age {_text(age_s)} s is above "
+            f"feedback_age_max_s {_text(limits.feedback_age_max_s)} (stale)"
+        )
+    return None
+
+
+def _non_finite_values(state: JointState, k: int) -> list[str]:
+    """List the values of motor k's frame that are NaN or infinite."""
+    values = {
+        "q_rad": (state.q_rad[k], "rad"),
+        "torque_nm": (state.torque_nm[k], "N*m"),
+        "temp_c": (state.temp_c[k], "degC"),
+    }
+    problems = []
+    for name, (value, unit) in values.items():
+        if not math.isfinite(value):
+            problems.append(f"{name} {_text(value)} {unit} is not finite")
+    return problems
+
+
+def _judge_levels(
+    joint: str, temp_c: float, fault_flags: int, limits: RobotLimits, *, parking: bool
+) -> tuple[list[_Fault], list[str]]:
+    """Judge the temperature ladder and fault flags of one good frame (D6, D8)."""
+    faults: list[_Fault] = []
+    warnings: list[str] = []
+    at_or_above = f"{joint} temperature {_text(temp_c)} degC is at or above"
+
+    # A good frame has a finite temperature when it is first judged, but a repeated
+    # frame is judged again from the new reading: NaN would pass every level silently.
+    if not math.isfinite(temp_c):
+        reason = f"{joint} temp_c {_text(temp_c)} degC is not finite"
+        faults.append((FaultClass.STOP_AND_ALERT, reason))
+    # A level is reached at its value: 90.0 degC is "at 90 degC" (section 6, H1).
+    elif temp_c >= limits.motor_temperature_final_c:
+        reason = (
+            f"{at_or_above} motor_temperature_final_c {_text(limits.motor_temperature_final_c)}"
+        )
+        faults.append((FaultClass.BACKSTOP, reason))
+    elif temp_c >= limits.motor_temperature_park_and_cool_c:
+        park_c = limits.motor_temperature_park_and_cool_c
+        reason = f"{at_or_above} motor_temperature_park_and_cool_c {_text(park_c)}"
+        # The safe-park move runs while a motor is this hot, so there it is a warning.
+        if parking:
+            warnings.append(f"{reason} (parking)")
+        else:
+            faults.append((FaultClass.SAFE_PARK, reason))
+    elif temp_c >= limits.motor_temperature_warn_c:
+        warnings.append(
+            f"{at_or_above} motor_temperature_warn_c {_text(limits.motor_temperature_warn_c)}"
+        )
+
+    if fault_flags != 0:
+        reason = f"{joint} fault_flags {fault_flags} (0x{fault_flags:x}) is not 0"
+        faults.append((FaultClass.STOP_AND_ALERT, reason))
+    return faults, warnings
+
+
+def _raise_if_faults(faults: list[_Fault]) -> None:
+    """Raise one SafetyViolation listing every fault, with the most severe class (D7)."""
+    if not faults:
+        return
+    classes = {fault_class for fault_class, _ in faults}
+    reasons = [reason for _, reason in faults]
+    for fault_class in _SEVERITY:
+        if fault_class in classes:
+            raise SafetyViolation(reasons, fault_class)
+
+
+def _check_limits(limits: RobotLimits) -> None:
+    """Raise TypeError unless limits is a RobotLimits."""
+    if not isinstance(limits, RobotLimits):
+        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
+
+
+def check_state(
+    state: JointState,
+    history: FeedbackHistory,
+    limits: RobotLimits,
+    *,
+    parking: bool = False,
+) -> tuple[FeedbackHistory, tuple[str, ...]]:
+    """Judge one reading of the arm; return the next history and the warnings.
+
+    Per motor: the feedback age, on every call (D5); a new frame, once, for NaN or inf
+    values and for a jump beyond ``feedback_jump_max_rad`` from the last good angle
+    (D4); the temperature ladder and the fault flags of the latest good frame (D6). A
+    frame whose sequence number has not advanced is not judged or counted again; one
+    whose number went backwards is a fault.
+
+    Parameters
+    ----------
+    state : JointState
+        The reading to judge, from ``ArmBackend.read_state``.
+    history : FeedbackHistory
+        From ``start_feedback`` or the previous call; never changed.
+    limits : RobotLimits
+        The limits to judge against, from ``load_limits``.
+    parking : bool, default False
+        True only during the safe-park move (D8): 90 °C is then a warning, while 125 °C
+        and every feedback fault still raise.
+
+    Returns
+    -------
+    history : FeedbackHistory
+        The next history, to pass to the next call.
+    warnings : tuple of str
+        One line per warning: a single bad frame, 75 °C, or 90 °C while parking.
+
+    Raises
+    ------
+    SafetyViolation
+        Listing every reason, with the most severe class (D7). No history is returned:
+        keep the one passed in.
+    TypeError
+        If ``state``, ``history``, ``limits`` or ``parking`` has the wrong type.
+    """
+    if not isinstance(state, JointState):
+        raise TypeError(f"state must be a JointState, got {type(state).__name__}")
+    if not isinstance(history, FeedbackHistory):
+        raise TypeError(f"history must be a FeedbackHistory, got {type(history).__name__}")
+    _check_limits(limits)
+    if not isinstance(parking, bool):
+        raise TypeError(f"parking must be a bool, got {parking!r}")
+
+    # Writable copies: the history passed in is never changed.
+    last_good_q = history.last_good_q_rad.copy()
+    last_good_time = history.last_good_frame_time_s.copy()
+    last_seq = history.last_seq.copy()
+    bad_in_a_row = history.bad_in_a_row.copy()
+    bad_total = history.bad_total.copy()
+    faults: list[_Fault] = []
+    warnings: list[str] = []
+
+    for k in range(N_JOINTS):
+        joint = JOINT_NAMES[k]
+        age_problem = _age_problem(joint, float(state.age_s[k]), limits)
+        if age_problem is not None:
+            faults.append((FaultClass.STOP_AND_ALERT, age_problem))
+
+        seq = int(state.seq[k])
+        temp_c, fault_flags = float(state.temp_c[k]), int(state.fault_flags[k])
+        if seq < last_seq[k]:
+            reason = f"{joint} sequence number {seq} went backwards from {int(last_seq[k])}"
+            faults.append((FaultClass.STOP_AND_ALERT, reason))
+            continue
+
+        if seq == last_seq[k]:
+            # No new frame: nothing is judged or counted again. If that frame was good,
+            # its levels still count, so a hot motor raises on every call (D6).
+            if bad_in_a_row[k] == 0:
+                level_faults, level_warnings = _judge_levels(
+                    joint, temp_c, fault_flags, limits, parking=parking
+                )
+                faults += level_faults
+                warnings += level_warnings
+            continue
+
+        # A new frame, judged once and as a whole. The jump is measured from the last
+        # good angle, never from a bad one, and the threshold does not grow when frames
+        # are skipped (foundation.md section 6).
+        last_seq[k] = seq
+        problems = _non_finite_values(state, k)
+        q = float(state.q_rad[k])
+        jump = abs(q - last_good_q[k])
+        if math.isfinite(q) and jump > limits.feedback_jump_max_rad:
+            problems.append(
+                f"q_rad {_text(q)} rad is {_text(jump)} rad from the last good "
+                f"{_text(last_good_q[k])} rad, above feedback_jump_max_rad "
+                f"{_text(limits.feedback_jump_max_rad)}"
+            )
+
+        if problems:
+            bad_in_a_row[k] += 1
+            bad_total[k] += 1
+            in_a_row, allowed = int(bad_in_a_row[k]), limits.feedback_bad_in_a_row_max
+            why = "; ".join(problems)
+            if in_a_row > allowed:
+                reason = (
+                    f"{joint} frame {seq} is bad ({why}): {in_a_row} bad frame(s) in a row, "
+                    f"above feedback_bad_in_a_row_max {allowed}"
+                )
+                faults.append((FaultClass.STOP_AND_ALERT, reason))
+            else:
+                warnings.append(
+                    f"{joint} frame {seq} is bad and not used ({why}): {in_a_row} in a row, "
+                    f"feedback_bad_in_a_row_max {allowed}"
+                )
+            continue
+
+        last_good_q[k] = q
+        last_good_time[k] = state.read_time_s - state.age_s[k]
+        bad_in_a_row[k] = 0
+        level_faults, level_warnings = _judge_levels(
+            joint, temp_c, fault_flags, limits, parking=parking
+        )
+        faults += level_faults
+        warnings += level_warnings
+
+    _raise_if_faults(faults)
+    next_history = FeedbackHistory(
+        last_good_q_rad=last_good_q,
+        last_good_frame_time_s=last_good_time,
+        last_seq=last_seq,
+        bad_in_a_row=bad_in_a_row,
+        bad_total=bad_total,
+    )
+    return next_history, tuple(warnings)
+
+
+def start_feedback(
+    readings: Sequence[JointState], limits: RobotLimits
+) -> tuple[FeedbackHistory, tuple[str, ...]]:
+    """Build the first trusted history from successive readings: the startup consensus.
+
+    The only way to start a history (D9), so a single bad reading cannot become the first
+    target. Per motor, the readings must hold at least ``feedback_startup_readings_min``
+    frames with distinct sequence numbers (a frame read twice counts once), in an order
+    that never goes backwards. Every reading must pass the checks of ``check_state``:
+    a fresh age, finite values, no temperature fault and no fault flags; no bad frame is
+    allowed at all. The angles must span at most ``feedback_jump_max_rad`` (max − min,
+    inclusive). The history starts from the latest reading, with no bad frames counted.
+
+    Parameters
+    ----------
+    readings : sequence of JointState
+        Successive ``ArmBackend.read_state`` results, oldest first, collected by the
+        caller with torque off.
+    limits : RobotLimits
+        The limits to judge against, from ``load_limits``.
+
+    Returns
+    -------
+    history : FeedbackHistory
+        The first history, to pass to ``check_state``.
+    warnings : tuple of str
+        The latest reading's warnings (75 °C), once per motor.
+
+    Raises
+    ------
+    SafetyViolation
+        Listing every reason: ``BACKSTOP`` at 125 °C, then ``STOP_AND_ALERT``, then
+        ``SAFE_PARK`` at 90 °C, as in ``check_state``.
+    TypeError
+        If ``readings`` is not a sequence of ``JointState`` (a str or bytes is refused),
+        or ``limits`` is not a ``RobotLimits``.
+    ValueError
+        If ``readings`` is empty.
+    """
+    # A str is a Sequence too, of one-letter strings, so it is refused by name.
+    if isinstance(readings, str | bytes) or not isinstance(readings, Sequence):
+        raise TypeError(f"readings must be a sequence of JointState, got {type(readings).__name__}")
+    for reading in readings:
+        if not isinstance(reading, JointState):
+            raise TypeError(f"each reading must be a JointState, got {type(reading).__name__}")
+    _check_limits(limits)
+    if len(readings) == 0:
+        raise ValueError("readings must hold at least one reading")
+
+    faults: list[_Fault] = []
+    warnings: list[str] = []
+    for k in range(N_JOINTS):
+        joint = JOINT_NAMES[k]
+        angles_rad = []
+        n_distinct = 0
+        previous_seq = None
+        for n, reading in enumerate(readings, start=1):
+            where = f"reading {n} of {len(readings)}"
+            age_problem = _age_problem(joint, float(reading.age_s[k]), limits)
+            if age_problem is not None:
+                faults.append((FaultClass.STOP_AND_ALERT, f"{where}: {age_problem}"))
+
+            # Sequence numbers may repeat (the same frame read twice) but never go down.
+            seq = int(reading.seq[k])
+            if previous_seq is not None and seq < previous_seq:
+                reason = (
+                    f"{where}: {joint} sequence number {seq} went backwards from {previous_seq}"
+                )
+                faults.append((FaultClass.STOP_AND_ALERT, reason))
+                continue
+            if seq != previous_seq:
+                n_distinct += 1
+                previous_seq = seq
+
+            # Every reading is judged, repeats included: under the contract a repeat
+            # holds the same values, and if it does not, it must not slip through.
+            problems = _non_finite_values(reading, k)
+            if problems:
+                why = "; ".join(problems)
+                reason = f"{where}: {joint} frame {seq} is bad ({why}); none is allowed at startup"
+                faults.append((FaultClass.STOP_AND_ALERT, reason))
+                continue
+            angles_rad.append(float(reading.q_rad[k]))
+            level_faults, level_warnings = _judge_levels(
+                joint, float(reading.temp_c[k]), int(reading.fault_flags[k]), limits, parking=False
+            )
+            faults += [(fault_class, f"{where}: {reason}") for fault_class, reason in level_faults]
+            # Warnings describe the arm now, so only the latest reading's are kept.
+            if n == len(readings):
+                warnings += level_warnings
+
+        needed = limits.feedback_startup_readings_min
+        if n_distinct < needed:
+            reason = (
+                f"{joint} sent {n_distinct} distinct frame(s), fewer than "
+                f"feedback_startup_readings_min {needed}"
+            )
+            faults.append((FaultClass.STOP_AND_ALERT, reason))
+        if angles_rad:
+            span = max(angles_rad) - min(angles_rad)
+            jump_max = limits.feedback_jump_max_rad
+            if span > jump_max:
+                reason = (
+                    f"{joint} startup angles span {_text(span)} rad, above "
+                    f"feedback_jump_max_rad {_text(jump_max)}"
+                )
+                faults.append((FaultClass.STOP_AND_ALERT, reason))
+
+    _raise_if_faults(faults)
+    latest = readings[-1]
+    history = FeedbackHistory(
+        last_good_q_rad=latest.q_rad,
+        last_good_frame_time_s=latest.read_time_s - latest.age_s,
+        last_seq=latest.seq,
+        bad_in_a_row=np.zeros(N_JOINTS, dtype=np.int64),
+        bad_total=np.zeros(N_JOINTS, dtype=np.int64),
+    )
+    return history, tuple(warnings)

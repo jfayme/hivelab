@@ -39,6 +39,8 @@ _SCALAR_KEY_TO_FIELD = {
     ("tracking", "grace_s"): "tracking_grace_s",
     ("feedback", "age_max"): "feedback_age_max_s",
     ("feedback", "jump_max"): "feedback_jump_max_rad",
+    ("feedback", "bad_in_a_row_max"): "feedback_bad_in_a_row_max",
+    ("feedback", "startup_readings_min"): "feedback_startup_readings_min",
     ("motor", "temperature_warn"): "motor_temperature_warn_c",
     ("motor", "temperature_park_and_cool"): "motor_temperature_park_and_cool_c",
     ("motor", "temperature_final"): "motor_temperature_final_c",
@@ -80,7 +82,7 @@ def test_real_limits_file_loads_and_matches_every_csv_row() -> None:
     with LIMITS_PATH.open(newline="", encoding="utf-8") as handle:
         csv_rows = list(csv.DictReader(handle))
 
-    assert len(csv_rows) == 69
+    assert len(csv_rows) == 71
     for row in csv_rows:
         key = (row["input"], row["quantity"])
         if key == ("fault", "stop_behaviour"):

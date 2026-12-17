@@ -2,8 +2,8 @@
 
 Every motion command passes through ``hivelab.safety`` (AGENTS.md). This module checks
 what the controller is about to command, before any of it is sent: ``check_target`` for
-a pose, ``check_waypoint`` for one step between two commanded (q, dq) pairs. The checks
-on feedback (``check_state``) come in step 5b.
+a pose, ``check_waypoint`` for one step between two commanded (q, dq) pairs. What the
+motors report is judged in ``feedback.py`` (``start_feedback``, ``check_state``).
 
 Every limit comes from the ``RobotLimits`` passed in, which ``load_limits`` reads from
 the human's ``robot_limits.csv``; no limit is written here. Each bound is applied
