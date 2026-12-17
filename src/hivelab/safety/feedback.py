@@ -223,7 +223,8 @@ def check_state(
     Returns
     -------
     history : FeedbackHistory
-        The next history, to pass to the next call.
+        The next history, to pass to the next call. Its ``last_good_q_rad`` is the
+        measured pose to use: the values of a bad frame in ``state`` must not be used.
     warnings : tuple of str
         One line per warning: a single bad frame, 75 °C, or 90 °C while parking.
 
@@ -281,8 +282,9 @@ def check_state(
         # are skipped (foundation.md section 6).
         last_seq[k] = seq
         problems = _non_finite_values(state, k)
+        # Python floats, so an extreme reading overflows to inf without a NumPy warning.
         q = float(state.q_rad[k])
-        jump = abs(q - last_good_q[k])
+        jump = abs(q - float(last_good_q[k]))
         if math.isfinite(q) and jump > limits.feedback_jump_max_rad:
             problems.append(
                 f"q_rad {_text(q)} rad is {_text(jump)} rad from the last good "
@@ -335,7 +337,8 @@ def start_feedback(
 
     The only way to start a history (D9), so a single bad reading cannot become the first
     target. Per motor, the readings must hold at least ``feedback_startup_readings_min``
-    frames with distinct sequence numbers (a frame read twice counts once), in an order
+    frames with distinct sequence numbers (a frame read twice counts once; a negative
+    number, from a motor that has not reported, is no frame and a fault), in an order
     that never goes backwards. Every reading must pass the checks of ``check_state``:
     a fresh age, finite values, no temperature fault and no fault flags; no bad frame is
     allowed at all. The angles must span at most ``feedback_jump_max_rad`` (max − min,
@@ -390,8 +393,15 @@ def start_feedback(
             if age_problem is not None:
                 faults.append((FaultClass.STOP_AND_ALERT, f"{where}: {age_problem}"))
 
-            # Sequence numbers may repeat (the same frame read twice) but never go down.
+            # A negative number is no frame: -1 marks a motor that has not reported yet
+            # (ArmBackend.read_state), so it must not count towards the consensus.
             seq = int(reading.seq[k])
+            if seq < 0:
+                reason = f"{where}: {joint} sequence number {seq} is negative: no frame received"
+                faults.append((FaultClass.STOP_AND_ALERT, reason))
+                continue
+
+            # Sequence numbers may repeat (the same frame read twice) but never go down.
             if previous_seq is not None and seq < previous_seq:
                 reason = (
                     f"{where}: {joint} sequence number {seq} went backwards from {previous_seq}"
