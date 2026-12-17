@@ -1,9 +1,9 @@
 # Progress: foundation and first milestone (M1, guarded joint move)
 
 - **Master plan:** `../foundation.md`
-- **Last updated:** 2026-12-16
+- **Last updated:** 2026-12-17
 - **Overall progress:** 6 / 15 increments complete (40%; Inc 5 split into 5a and 5b on 2026-12-16); Gate 1 passed 2026-12-15
-- **Current focus:** next, the Inc 7 — Simulated arm and fault injector sub-plan. Inc 6 `DONE` and its sci-review SAFE TO MERGE (with the step 05a follow-up and the shared input check). Inc 5b waits for the `feedback,speed_max` value.
+- **Current focus:** Inc 7 — Simulated arm and fault injector: sub-plan [07-sim-arm.md](./07-sim-arm.md) written 2026-12-17 (D1-D7), awaiting Gemini's pre-check, then your approval. Inc 6 `DONE` and its sci-review SAFE TO MERGE (with the step 05a follow-up and the shared input check). Inc 5b waits for the `feedback,speed_max` value.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -30,7 +30,7 @@
 | 5a | Safety gate: targets and waypoints | 1 · offline | Claude / Gemini | DONE | [05a-gate-targets-waypoints.md](./05a-gate-targets-waypoints.md) | `bc70f78` (`REFUSED`), `6ff57a5`, `d916699`, `40f42ac` | `pytest tests/test_gate.py`: 50 passed; fast suite: 231 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
 | 5b | Safety gate: feedback checks (`check_state`) | 1 · offline | Claude / Gemini | PENDING (needs the `feedback,speed_max` value) | — | — | — |
 | 6 | Trajectory | 1 · offline | Claude / Gemini | DONE | [06-trajectory.md](./06-trajectory.md) | `042f333`, `dddc671` | `pytest tests/test_trajectory.py`: 29 passed; fast suite: 260 passed, 1 skipped (FK TCP Gate 3); `ruff` + pre-commit clean |
-| 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PENDING | — | — | — |
+| 7 | Simulated arm and fault injector | 1 · offline | Gemini / Claude | PLANNED (pre-check, then your approval) | [07-sim-arm.md](./07-sim-arm.md) | — | — |
 | 8a | `move_joints` command | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini | PENDING | — | — | — |
 | 9 | `hivelab mirror` | 1 · offline | Gemini / Claude | PENDING | — | — | — |
