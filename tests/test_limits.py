@@ -463,3 +463,94 @@ def test_multiple_problems_are_all_reported_in_one_error(tmp_path: Path) -> None
     assert "2 problem(s)" in message
     assert "joint1,position_max" in message
     assert "task_space,tcp_speed_max" in message
+
+
+def test_count_rows_load_as_python_int_matching_csv() -> None:
+    """Count rows must load as exact Python int values (sub-plan 05b, D10)."""
+    limits = load_limits()
+    _, rows = _read_real_csv_table()
+
+    bad_max_expected = int(rows[_row_index(rows, "feedback", "bad_in_a_row_max")][2])
+    startup_min_expected = int(rows[_row_index(rows, "feedback", "startup_readings_min")][2])
+
+    assert type(limits.feedback_bad_in_a_row_max) is int
+    assert type(limits.feedback_startup_readings_min) is int
+    assert limits.feedback_bad_in_a_row_max == bad_max_expected
+    assert limits.feedback_startup_readings_min == startup_min_expected
+
+
+@pytest.mark.parametrize("quantity", ["bad_in_a_row_max", "startup_readings_min"])
+@pytest.mark.parametrize("bad_value", ["1.0", "1.5", " 1", "1 ", "1_000", "", "nan", "inf", "two"])
+def test_count_row_non_whole_value_raises(tmp_path: Path, quantity: str, bad_value: str) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", quantity)][2] = bad_value
+    path = _write_csv(tmp_path / "bad_count.csv", header, rows)
+
+    with pytest.raises(ValueError, match=rf"feedback,{quantity}"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize("quantity", ["bad_in_a_row_max", "startup_readings_min"])
+def test_count_row_wrong_unit_raises(tmp_path: Path, quantity: str) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", quantity)][4] = "frames"
+    path = _write_csv(tmp_path / "wrong_count_unit.csv", header, rows)
+
+    with pytest.raises(ValueError, match=rf"feedback,{quantity}.*unit"):
+        load_limits(path)
+
+
+@pytest.mark.parametrize(
+    ("quantity", "bad_value", "field_name"),
+    [
+        ("bad_in_a_row_max", "-1", "feedback_bad_in_a_row_max"),
+        ("startup_readings_min", "1", "feedback_startup_readings_min"),
+        ("startup_readings_min", "0", "feedback_startup_readings_min"),
+    ],
+)
+def test_count_row_below_lower_bound_raises(
+    tmp_path: Path, quantity: str, bad_value: str, field_name: str
+) -> None:
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", quantity)][2] = bad_value
+    path = _write_csv(tmp_path / "low_count.csv", header, rows)
+
+    with pytest.raises(ValueError, match=field_name):
+        load_limits(path)
+
+
+def test_count_row_exact_lower_bounds_load(tmp_path: Path) -> None:
+    """Zero bad_in_a_row_max and two startup_readings_min are the smallest legal values."""
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, "feedback", "bad_in_a_row_max")][2] = "0"
+    rows[_row_index(rows, "feedback", "startup_readings_min")][2] = "2"
+    path = _write_csv(tmp_path / "min_counts.csv", header, rows)
+
+    loaded = load_limits(path)
+    assert loaded.feedback_bad_in_a_row_max == 0
+    assert loaded.feedback_startup_readings_min == 2
+
+
+def test_direct_construction_checks_count_field_types_and_bounds() -> None:
+    base = load_limits()
+
+    for bad_val in (True, False, 1.0, "1"):
+        with pytest.raises(TypeError):
+            dataclasses.replace(base, feedback_bad_in_a_row_max=bad_val)
+        with pytest.raises(TypeError):
+            dataclasses.replace(base, feedback_startup_readings_min=bad_val)
+
+    with pytest.raises(ValueError, match="feedback_bad_in_a_row_max"):
+        dataclasses.replace(base, feedback_bad_in_a_row_max=-1)
+    with pytest.raises(ValueError, match="feedback_startup_readings_min"):
+        dataclasses.replace(base, feedback_startup_readings_min=1)
+
+    normalized = dataclasses.replace(
+        base,
+        feedback_bad_in_a_row_max=np.int64(0),
+        feedback_startup_readings_min=np.int64(2),
+    )
+    assert type(normalized.feedback_bad_in_a_row_max) is int
+    assert type(normalized.feedback_startup_readings_min) is int
+    assert normalized.feedback_bad_in_a_row_max == 0
+    assert normalized.feedback_startup_readings_min == 2
