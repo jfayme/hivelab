@@ -14,6 +14,7 @@ from hypothesis.extra.numpy import arrays
 from hivelab.constants import GRAVITY_M_S2, JOINT_NAMES
 from hivelab.robot.model import (
     URDF_PATH,
+    fk_origins_gravity,
     fk_tcp,
     gravity_torque_nm,
     joint_origins_m,
@@ -270,3 +271,25 @@ def test_fk_tcp_known_answers() -> None:
         t_base_tcp = fk_tcp(q_rad)
         axis_idx = axis_by_quantity[row["quantity"]]
         assert abs(t_base_tcp[axis_idx, 3] - float(row["expected"])) <= float(row["tolerance"])
+
+
+def test_fk_origins_gravity_matches_individual_functions_and_returns_fresh_copies() -> None:
+    """Single-pass fk_origins_gravity matches individual calls and isolates returned arrays."""
+    rng = np.random.default_rng(42)
+    for idx in range(25):
+        q = np.zeros(len(JOINT_NAMES)) if idx == 0 else rng.uniform(-np.pi, np.pi, len(JOINT_NAMES))
+        t_tcp, origins, tau = fk_origins_gravity(q)
+        np.testing.assert_array_equal(t_tcp, fk_tcp(q))
+        np.testing.assert_array_equal(origins, joint_origins_m(q))
+        np.testing.assert_array_equal(tau, gravity_torque_nm(q))
+
+    q_check = rng.uniform(-1.0, 1.0, len(JOINT_NAMES))
+    t_tcp, origins, tau = fk_origins_gravity(q_check)
+    t_orig, origins_orig, tau_orig = t_tcp.copy(), origins.copy(), tau.copy()
+    t_tcp.fill(99.0)
+    origins.fill(99.0)
+    tau.fill(99.0)
+    t2, origins2, tau2 = fk_origins_gravity(q_check)
+    np.testing.assert_array_equal(t2, t_orig)
+    np.testing.assert_array_equal(origins2, origins_orig)
+    np.testing.assert_array_equal(tau2, tau_orig)

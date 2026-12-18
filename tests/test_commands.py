@@ -12,7 +12,7 @@ import pytest
 import hivelab.commands as commands_module
 from hivelab.arm.backend import ArmBackendError, FaultClass, JointState
 from hivelab.arm.sim import ManualClock, SimArm
-from hivelab.commands import MoveFault, MoveResult, move_joints
+from hivelab.commands import MoveFault, MoveResult, hold_joints, move_joints
 from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS
 from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.robot.model import gravity_torque_nm
@@ -1090,3 +1090,227 @@ def test_move_joints_rejects_malformed_arguments_before_reading_arm(tmp_path: Pa
         run_log.close("type_checks")
 
     assert read_calls == 0
+
+
+# --- 6. hold_joints and move_start parking field (sub-plan 08b D3, D11) -----
+
+
+def test_hold_joints_sends_q_held_and_gravity_until_callback_returns_true(tmp_path: Path) -> None:
+    """hold_joints sends (q_held, 0, g(q_held)) every cycle until until(history) returns True."""
+    q_held = np.array([0.2, 0.3, 0.4, 0.05, -0.05, 0.1], dtype=float)
+    arm, clock, history, limits, run_log = _make_setup(tmp_path, q_init=q_held)
+    before_len = len(arm.command_log)
+    expected_tau = gravity_torque_nm(q_held)
+    cycles_seen = 0
+
+    def stop_after_five(hist: FeedbackHistory) -> bool:
+        nonlocal cycles_seen
+        assert isinstance(hist, FeedbackHistory)
+        cycles_seen += 1
+        return cycles_seen >= 5
+
+    try:
+        final_hist = hold_joints(
+            arm,
+            q_held_rad=q_held,
+            history=history,
+            limits=limits,
+            run_log=run_log,
+            clock=clock,
+            wait_until=_wait_until(clock),
+            stop_requested=lambda: False,
+            until=stop_after_five,
+        )
+    finally:
+        run_log.close("hold_ok")
+
+    assert isinstance(final_hist, FeedbackHistory)
+    hold_cmds = arm.command_log[before_len:]
+    assert len(hold_cmds) == 5
+    for entry in hold_cmds:
+        assert entry.kind == "command"
+        np.testing.assert_array_equal(entry.q_rad, q_held)
+        np.testing.assert_array_equal(entry.dq_rad_s, np.zeros(N_JOINTS))
+        np.testing.assert_allclose(entry.tau_ff_nm, expected_tau)
+    assert _query_all(run_log.path, "SELECT COUNT(*) FROM commands") == [(5,)]
+
+
+def test_hold_joints_stale_feedback_raises_stop_and_alert_after_hold(tmp_path: Path) -> None:
+    """Paused feedback during a plain hold stops with stop(HOLD) and raises STOP_AND_ALERT."""
+    q_held = np.array([0.1, 0.2, 0.2, 0.0, 0.0, 0.0], dtype=float)
+    arm, clock, history, limits, run_log = _make_setup(tmp_path, q_init=q_held)
+    seen = 0
+
+    def pause_on_cycle_two(hist: FeedbackHistory) -> bool:
+        nonlocal seen
+        seen += 1
+        if seen == 2:
+            arm.set_feedback_paused(2, True)
+        return False
+
+    try:
+        with pytest.raises(MoveFault) as exc_info:
+            hold_joints(
+                arm,
+                q_held_rad=q_held,
+                history=history,
+                limits=limits,
+                run_log=run_log,
+                clock=clock,
+                wait_until=_wait_until(clock),
+                stop_requested=lambda: False,
+                until=pause_on_cycle_two,
+            )
+    finally:
+        run_log.close("hold_stale")
+
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("joint2" in r and "stale" in r for r in exc_info.value.reasons)
+    assert arm.command_log[-1].kind == "stop"
+    assert arm.command_log[-1].behaviour.value == "hold"
+
+
+def test_hold_joints_alerted_continues_through_stale_and_raises_on_backstop_or_lost_bus(
+    tmp_path: Path,
+) -> None:
+    """With alerted=True, stale holds keep going; 125 C raises BACKSTOP and lost bus raises."""
+    q_held = np.array([0.1, 0.2, 0.2, 0.0, 0.0, 0.0], dtype=float)
+
+    # 1. Stale feedback does not raise; 125 C raises BACKSTOP.
+    dir_hot = tmp_path / "alerted_hot"
+    dir_hot.mkdir()
+    arm1, clk1, h1, lim1, log1 = _make_setup(dir_hot, q_init=q_held)
+    arm1.set_feedback_paused(2, True)
+    seen1 = 0
+
+    def heat_after_ten(hist: FeedbackHistory) -> bool:
+        nonlocal seen1
+        seen1 += 1
+        if seen1 == 10:
+            arm1.set_temperature_c(4, lim1.motor_temperature_final_c)
+        return False
+
+    try:
+        with pytest.raises(MoveFault) as exc1:
+            hold_joints(
+                arm1,
+                q_held_rad=q_held,
+                history=h1,
+                limits=lim1,
+                run_log=log1,
+                clock=clk1,
+                wait_until=_wait_until(clk1),
+                stop_requested=lambda: False,
+                until=heat_after_ten,
+                alerted=True,
+            )
+    finally:
+        log1.close("alerted_backstop")
+
+    assert seen1 >= 10
+    assert exc1.value.fault_class is FaultClass.BACKSTOP
+    assert any("motor_temperature_final_c" in r for r in exc1.value.reasons)
+
+    # 2. Lost bus (read_state ArmBackendError) is never swallowed by alerted=True.
+    dir_bus = tmp_path / "alerted_lost_bus"
+    dir_bus.mkdir()
+    arm2, clk2, h2, lim2, log2 = _make_setup(dir_bus, q_init=q_held)
+    seen2 = 0
+
+    def drop_bus_after_three(hist: FeedbackHistory) -> bool:
+        nonlocal seen2
+        seen2 += 1
+        if seen2 == 3:
+            arm2.lose_bus()
+        return False
+
+    try:
+        with pytest.raises(ArmBackendError) as exc2:
+            hold_joints(
+                arm2,
+                q_held_rad=q_held,
+                history=h2,
+                limits=lim2,
+                run_log=log2,
+                clock=clk2,
+                wait_until=_wait_until(clk2),
+                stop_requested=lambda: False,
+                until=drop_bus_after_three,
+                alerted=True,
+            )
+    finally:
+        log2.close("alerted_lost_bus")
+
+    assert isinstance(exc2.value.__cause__, MoveFault)
+    assert exc2.value.__cause__.fault_class is FaultClass.STOP_AND_ALERT
+
+
+def test_hold_joints_validates_arguments_and_move_start_names_parking(tmp_path: Path) -> None:
+    """hold_joints checks arguments before read_state; move_start records parking flag."""
+    d_bad = tmp_path / "bad_args"
+    d_bad.mkdir()
+    arm, clk, h, lim, log = _make_setup(d_bad)
+    try:
+        with pytest.raises(ValueError):
+            hold_joints(
+                arm,
+                q_held_rad=np.array([math.nan, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                history=h,
+                limits=lim,
+                run_log=log,
+                clock=clk,
+                wait_until=_wait_until(clk),
+                stop_requested=lambda: False,
+                until=lambda _: True,
+            )
+        with pytest.raises(TypeError):
+            hold_joints(
+                arm,
+                q_held_rad=np.zeros(N_JOINTS),
+                history=h,
+                limits=lim,
+                run_log=log,
+                clock=clk,
+                wait_until=_wait_until(clk),
+                stop_requested=lambda: False,
+                until="not callable",  # type: ignore[arg-type]
+            )
+        with pytest.raises(TypeError):
+            hold_joints(
+                arm,
+                q_held_rad=np.zeros(N_JOINTS),
+                history=h,
+                limits=lim,
+                run_log=log,
+                clock=clk,
+                wait_until=_wait_until(clk),
+                stop_requested=lambda: False,
+                until=lambda _: True,
+                alerted=1,  # type: ignore[arg-type]
+            )
+    finally:
+        log.close("bad_args")
+
+    # Verify move_start records parking True and parking False.
+    for parking_flag in (False, True):
+        sub = tmp_path / f"parking_{parking_flag}"
+        sub.mkdir()
+        arm_p, clk_p, h_p, lim_p, log_p = _make_setup(sub)
+        try:
+            move_joints(
+                arm_p,
+                np.zeros(N_JOINTS),
+                q_held_rad=np.zeros(N_JOINTS),
+                history=h_p,
+                limits=lim_p,
+                run_log=log_p,
+                clock=clk_p,
+                wait_until=_wait_until(clk_p),
+                stop_requested=lambda: False,
+                parking=parking_flag,
+            )
+        finally:
+            log_p.close("parking_done")
+        msgs = _query_all(log_p.path, "SELECT message FROM events WHERE kind='move_start'")
+        assert len(msgs) == 1
+        assert f"parking {parking_flag}" in msgs[0][0]

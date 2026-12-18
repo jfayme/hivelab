@@ -9,7 +9,13 @@ import pytest
 from hivelab.arm.backend import FaultClass
 from hivelab.constants import N_JOINTS
 from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
-from hivelab.safety.gate import SafetyViolation, check_target, check_waypoint, tool_speed_m_s
+from hivelab.safety.gate import (
+    SafetyViolation,
+    check_target,
+    check_waypoint,
+    path_tool_speeds_m_s,
+    tool_speed_m_s,
+)
 from hivelab.safety.limits import load_limits
 
 
@@ -460,3 +466,24 @@ def test_inputs_are_unchanged_after_calls() -> None:
 
     for arr, orig in zip((q_prev, dq_prev, q_next, dq_next), originals, strict=True):
         np.testing.assert_array_equal(arr, orig)
+
+
+def test_path_tool_speeds_m_s_matches_tool_speed_m_s() -> None:
+    """Single-pass path_tool_speeds_m_s agrees exactly with consecutive tool_speed_m_s calls."""
+    q_start = _zero_q()
+    path = np.array(
+        [
+            [0.05, 0.02, 0.01, 0.0, 0.0, 0.0],
+            [0.12, 0.06, 0.04, 0.01, -0.01, 0.02],
+            [0.20, 0.11, 0.09, 0.02, -0.03, 0.04],
+        ],
+        dtype=float,
+    )
+    speeds = path_tool_speeds_m_s(q_start, path, 0.02)
+    expected = [
+        tool_speed_m_s(q_start, path[0], 0.02),
+        tool_speed_m_s(path[0], path[1], 0.02),
+        tool_speed_m_s(path[1], path[2], 0.02),
+    ]
+    assert speeds == expected
+    assert path_tool_speeds_m_s(q_start, np.empty((0, N_JOINTS)), 0.02) == []

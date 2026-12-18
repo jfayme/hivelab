@@ -16,6 +16,7 @@ from hivelab.arm.backend import (
     StopBehaviour,
     checked_joint_array,
     checked_protocol_array,
+    checked_real,
 )
 from hivelab.constants import (
     N_JOINTS,
@@ -471,3 +472,26 @@ def test_checked_protocol_array_refuses_a_bad_bound(
 def test_checked_protocol_array_refuses_a_unit_that_is_not_text() -> None:
     with pytest.raises(TypeError):
         checked_protocol_array("x", np.zeros(N_JOINTS), PROTOCOL_TAU_MAX_NM, None)
+
+
+def test_checked_real_and_checked_joint_array_finite() -> None:
+    """Shared input checks validate reals (excluding bool) and finite arrays (08b cleanup)."""
+    assert checked_real("dt", 1) == 1.0 and type(checked_real("dt", np.float64(2.5))) is float
+    assert checked_real("t", -3.0) == -3.0
+    assert checked_real("dt", 0.001, positive=True) == 0.001
+
+    for bad_type in (True, False, np.bool_(True), "1.0", None):
+        with pytest.raises(TypeError):
+            checked_real("x", bad_type)
+    for bad_val in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError):
+            checked_real("x", bad_val)
+    for non_pos in (0.0, -0.5, math.nan, math.inf):
+        with pytest.raises(ValueError):
+            checked_real("x", non_pos, positive=True)
+
+    finite = checked_joint_array("q", [1, 2, 3, 4, 5, 6], finite=True)
+    assert finite.dtype == np.float64
+    for bad in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError):
+            checked_joint_array("q", [0.0, bad, 0.0, 0.0, 0.0, 0.0], finite=True)

@@ -17,7 +17,7 @@ import pytest
 
 import hivelab.runlog as runlog_module
 from hivelab.arm.backend import FaultClass, JointState
-from hivelab.constants import N_JOINTS
+from hivelab.constants import N_JOINTS, RUNLOG_BYTES_PER_S
 from hivelab.robot.model import URDF_PATH
 from hivelab.runlog import RunLog, RunLogError
 from hivelab.safety.limits import LIMITS_PATH, load_limits
@@ -562,3 +562,51 @@ def test_runlog_rejects_malformed_arguments_and_closed_calls(tmp_path: Path) -> 
         log.check_healthy()
     with pytest.raises(RunLogError, match="closed"):
         log.close("twice")
+
+
+def test_log_event_supports_request_kind(tmp_path: Path) -> None:
+    """log_event records operator 'request' events cleanly in the events table (08b D10)."""
+    limits = load_limits()
+    with RunLog(tmp_path, backend="sim", limits=limits, clock=lambda: 0.0) as log:
+        log.log_event("request", 1.25, "Enable: accepted in IDLE")
+    rows = _query_all(log.path, "SELECT kind, read_time_s, joint, fault_class, message FROM events")
+    assert rows == [("request", 1.25, None, None, "Enable: accepted in IDLE")]
+
+
+def test_runlog_growth_rate_stays_within_runlog_bytes_per_s(tmp_path: Path) -> None:
+    """Logging 6,000 cycles adds at most 60 s * RUNLOG_BYTES_PER_S vs 3,000 cycles (08b step 5)."""
+    limits = load_limits()
+    q_cmd = np.array([0.1, 0.2, 0.3, -0.1, 0.05, -0.05], dtype=float)
+    dq_cmd = np.array([0.01, -0.01, 0.02, 0.0, 0.0, 0.0], dtype=float)
+    tau_cmd = np.array([0.1, 1.5, 6.2, 1.8, 0.2, -0.02], dtype=float)
+
+    def write_cycles(folder: Path, count: int) -> Path:
+        folder.mkdir()
+        with RunLog(folder, backend="sim", limits=limits, clock=lambda: 0.0) as log:
+            for idx in range(1, count + 1):
+                t_s = 1.0 + idx * 0.02
+                offset = 1e-4 * (idx % 100)
+                log.log_reading(
+                    _make_state(
+                        q_rad=q_cmd + offset,
+                        torque_nm=tau_cmd + offset,
+                        temp_c=np.full(N_JOINTS, 31.25 + offset),
+                        age_s=np.full(N_JOINTS, 0.008 + 1e-5 * (idx % 10)),
+                        seq=np.full(N_JOINTS, idx, dtype=np.int64),
+                        read_time_s=t_s,
+                    )
+                )
+                log.log_command(
+                    "command",
+                    t_s + 0.002,
+                    q_rad=q_cmd + offset,
+                    dq_rad_s=dq_cmd,
+                    tau_ff_nm=tau_cmd + offset,
+                )
+            return log.path
+
+    path_3k = write_cycles(tmp_path / "run_3k", 3000)
+    path_6k = write_cycles(tmp_path / "run_6k", 6000)
+    # After close(), SQLite checkpoints and removes -wal so .sqlite holds all data.
+    delta_bytes = path_6k.stat().st_size - path_3k.stat().st_size
+    assert 0 < delta_bytes <= 60.0 * RUNLOG_BYTES_PER_S

@@ -655,3 +655,42 @@ def test_writer_lag_max_must_strictly_exceed_commit_period(tmp_path: Path) -> No
         path = _write_csv(tmp_path / "lag_not_above_commit.csv", header, rows)
         with pytest.raises(ValueError, match=r"runlog_writer_lag_max_s.*RUNLOG_COMMIT_PERIOD_S"):
             load_limits(path)
+
+
+def test_session_hold_alert_and_disk_free_min_load_as_floats_matching_csv() -> None:
+    """session,hold_alert and runlog,disk_free_min load as floats matching CSV (08b)."""
+    limits = load_limits()
+    _, rows = _read_real_csv_table()
+
+    expected_alert = float(rows[_row_index(rows, "session", "hold_alert")][2])
+    expected_disk = float(rows[_row_index(rows, "runlog", "disk_free_min")][2])
+
+    assert type(limits.session_hold_alert_s) is float
+    assert type(limits.runlog_disk_free_min_gb) is float
+    assert limits.session_hold_alert_s == expected_alert
+    assert limits.runlog_disk_free_min_gb == expected_disk
+
+
+@pytest.mark.parametrize(
+    ("input_name", "quantity", "field_name", "bad_unit"),
+    [
+        ("session", "hold_alert", "session_hold_alert_s", "ms"),
+        ("runlog", "disk_free_min", "runlog_disk_free_min_gb", "MB"),
+    ],
+)
+def test_session_hold_alert_and_disk_free_reject_zero_negative_and_wrong_unit(
+    tmp_path: Path, input_name: str, quantity: str, field_name: str, bad_unit: str
+) -> None:
+    """session,hold_alert and runlog,disk_free_min refuse 0, negative, and wrong unit (08b)."""
+    header, rows = _read_real_csv_table()
+    rows[_row_index(rows, input_name, quantity)][4] = bad_unit
+    wrong_unit = _write_csv(tmp_path / f"wrong_unit_{quantity}.csv", header, rows)
+    with pytest.raises(ValueError, match=rf"{input_name},{quantity}.*unit"):
+        load_limits(wrong_unit)
+
+    for bad_value in ("0", "-1.0"):
+        header, rows = _read_real_csv_table()
+        rows[_row_index(rows, input_name, quantity)][2] = bad_value
+        path = _write_csv(tmp_path / f"bad_{quantity}_{bad_value}.csv", header, rows)
+        with pytest.raises(ValueError, match=field_name):
+            load_limits(path)
