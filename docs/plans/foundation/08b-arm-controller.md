@@ -395,3 +395,13 @@ Verified all cited existing limits against `tests/known_answers/robot_limits.csv
   - the run log grows faster than 85 MB per hour.
 
 ## 7. Questions for Claude
+
+## Review notes
+
+- **R1 (2026-12-18 — D4):** Approved — require explicit `Acknowledge` before accepting `MoveTo` after `STOP_AND_ALERT` (supervisor enforces "never move automatically", even with scripts).
+- **R2 (2026-12-18 — D5 i):** Approved — replace section 6's 41-point park check with `move_joints`'s own full 50 Hz waypoint check (update §6 / Gate 2 / ADR wording; no limits change).
+- **R3 (2026-12-18 — D5 ii):** Approved **Option (b)** — a `STOP_AND_ALERT` during a safe park holds and alerts; only `BACKSTOP` (125 °C) turns torque off (update §6 item 5, ADR-0006, and `FaultClass.BACKSTOP` comment in `backend.py`).
+- **R4 (2026-12-18 — D7):** Approved **Option (a)** — every `Enable`, in every process, requires all motors ≤ `motor_temperature_resume_c` (60 °C), so restarts cannot skip cooling.
+- **R5 (2026-12-18 — D12):** Approved **Option (a)** — build `hivelab replay <run>` in its own sub-plan after Inc 9 and before Inc 13 (D11 still records all markers replay needs).
+- **R6 (2026-12-18 — Inc 13 `stop(DAMP)` note):** Keep 125 °C = `TORQUE_OFF` for Step 8b; recorded on the Inc 13 card in `docs/plans/foundation.md` and in `progress.md` to test `stop(DAMP)` (`kd = 5 N·m·s/rad`) once over a padded clear table in Inc 13, measure real sink speed/time, and consider upgrading `BACKSTOP` to `DAMP → wait → TORQUE_OFF` with a measured CSV row.
+- **R7 (2026-12-18 — Approval):** Approved Step 8b (`08b-arm-controller.md`) with R1–R6, the two human CSV rows (`session,hold_alert = 60 s`, `runlog,disk_free_min = 5 GB`, plus trailing newline), and all five `sci-review` pre-check minor notes (`4210fc0`); ready for Claude to build and stop before Step 4 CSV commit.
