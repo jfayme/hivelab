@@ -705,6 +705,7 @@ class ArmController:
             try:
                 check_target(request.q_goal_rad, self._limits)
             except SafetyViolation as refusal:
+                # This wording is read by replay.py (09b).
                 goal_reasons = [f"goal: {goal_reason}" for goal_reason in refusal.reasons]
                 fault = SafetyViolation(goal_reasons, FaultClass.REFUSED)
                 self._log_request(f"{name}: refused in {self._state_text()}: its goal is refused")

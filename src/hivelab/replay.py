@@ -75,6 +75,14 @@ _OTHER_CHECK_LINES = (
     re.compile(r"stop requested"),
     re.compile(r"read_state failed: .+"),
 )
+# The lines of a refused goal or path, the only lines a REFUSED event other than a startup's
+# holds: REFUSED is never logged with another class (09b sci-review MINOR 1).
+_REFUSED_LINES = (
+    # check_target's reasons, prefixed by commands.move_joints and supervisor._take
+    re.compile(r"goal: .+"),
+    # check_path's reasons, with its own prefix (gate.check_path)
+    re.compile(r"waypoint \d+ of \d+: .+"),
+)
 # Fault events with no class, each read as a whole.
 _UNCLASSED_FAULTS = (
     re.compile(r"stop\(\w+\) failed: .+", re.DOTALL),  # commands._Move.fail
@@ -143,9 +151,10 @@ class ReplayResult:
     """Every decision of a run, and the bad frames they counted (``replay_run``)."""
 
     decisions: tuple[Decision, ...]
-    # Distinct bad frames per joint, by sequence number, read-only. A frame can be judged
-    # twice: after a raise the session keeps its old history, and the next call may read
-    # the same frame again (seen in the 09b build drills), so per-call counts are not summed.
+    # Distinct bad frames per joint, by Enable and sequence number, read-only. A frame can
+    # be judged twice: after a raise the session keeps its old history, and the next call
+    # may read the same frame again (seen in the 09b build drills), so per-call counts are
+    # not summed.
     bad_frames: np.ndarray  # (6,) int, every bad frame any call judged
     bad_frames_kept: np.ndarray  # (6,) int, those counted by a call the session kept
 
@@ -257,6 +266,13 @@ def run_limits(run: RecordedRun) -> RobotLimits:
     """
     text = run.run["limits_csv"]
     recorded_sha256 = run.run["limits_sha256"]
+    # RunLog writes both as text; anything else (NULL in a file edited by hand) is an
+    # altered file, not a crash of the replay (09b sci-review MINOR 4).
+    if not isinstance(text, str) or not isinstance(recorded_sha256, str):
+        raise ReplayError(
+            "the run's limits text or its sha256 is not text "
+            f"({type(text).__name__}, {type(recorded_sha256).__name__}): the run file was altered"
+        )
     # runlog.py stored the file's bytes decoded as UTF-8, so they encode back exactly.
     raw = text.encode("utf-8")
     sha256 = hashlib.sha256(raw).hexdigest()
@@ -436,7 +452,7 @@ def replay_run(run: RecordedRun, limits: RobotLimits) -> ReplayResult:
         If the log does not say how a reading was judged (D2, rule 5): a reading with no
         history, a reading in two startups, a startup of the wrong length that is not a
         failed read, a ``move_start`` without its parking word, or an Enable the replay's
-        consensus refuses.
+        consensus refuses; events logged after the last reading included.
     """
     startups = _startups(run)
     startup_at: dict[int, _Startup] = {}
@@ -459,6 +475,8 @@ def replay_run(run: RecordedRun, limits: RobotLimits) -> ReplayResult:
             startup_at[cycle] = startup
 
     decisions: list[Decision] = []
+    enables: list[int] = []  # per decision, how many Enables the log accepted before it
+    n_enables = 0
     startup_histories: dict[int, FeedbackHistory] = {}  # by the startup's last cycle
     history: FeedbackHistory | None = None
     context: str | None = None
@@ -466,9 +484,12 @@ def replay_run(run: RecordedRun, limits: RobotLimits) -> ReplayResult:
     for cycle, state in enumerate(run.readings, start=1):
         # The events logged before this reading say how it is judged.
         while next_event < len(run.events) and run.events[next_event].cycle < cycle:
+            torque_was_off = context is None
             history, context = _after_event(
                 run.events[next_event], history, context, startup_histories
             )
+            if torque_was_off and context is not None:
+                n_enables += 1  # an accepted Enable
             next_event += 1
 
         startup = startup_at.get(cycle)
@@ -479,6 +500,7 @@ def replay_run(run: RecordedRun, limits: RobotLimits) -> ReplayResult:
             if cycle == startup.last and full:
                 decision, startup_history = _judge_startup(run, startup, limits)
                 decisions.append(decision)
+                enables.append(n_enables)
                 if startup_history is not None:
                     startup_histories[cycle] = startup_history
             continue
@@ -489,17 +511,27 @@ def replay_run(run: RecordedRun, limits: RobotLimits) -> ReplayResult:
             )
         decision, history = _judge_reading(cycle, state, history, context, limits)
         decisions.append(decision)
+        enables.append(n_enables)
+
+    # The events after the last reading judge no reading, but must still say how a
+    # reading would have been judged (rule 5): a move_start without its parking word, for
+    # example, stops the replay there too (09b sci-review MINOR 3).
+    for event in run.events[next_event:]:
+        history, context = _after_event(event, history, context, startup_histories)
 
     # A call judges at most one new frame per motor, the reading's: identify each bad
-    # frame by its joint and sequence number, so a frame judged twice counts once.
-    bad_seen: list[set[int]] = [set() for _ in range(N_JOINTS)]
-    bad_kept: list[set[int]] = [set() for _ in range(N_JOINTS)]
-    for decision in decisions:
+    # frame by its joint and sequence number, so a frame judged twice counts once. Nothing
+    # promises that sequence numbers do not restart between two Enables (a reopened
+    # backend, for example), so the Enable a frame follows is part of its name too
+    # (09b sci-review MINOR 2).
+    bad_seen: list[set[tuple[int, int]]] = [set() for _ in range(N_JOINTS)]
+    bad_kept: list[set[tuple[int, int]]] = [set() for _ in range(N_JOINTS)]
+    for decision, n_enabled in zip(decisions, enables, strict=True):
         for k in np.flatnonzero(decision.bad_frames):
-            seq = int(run.readings[decision.cycle - 1].seq[k])
-            bad_seen[k].add(seq)
+            frame = (n_enabled, int(run.readings[decision.cycle - 1].seq[k]))
+            bad_seen[k].add(frame)
             if decision.kept:
-                bad_kept[k].add(seq)
+                bad_kept[k].add(frame)
     bad_frames = np.array([len(seqs) for seqs in bad_seen], dtype=np.int64)
     bad_frames_kept = np.array([len(seqs) for seqs in bad_kept], dtype=np.int64)
     return ReplayResult(tuple(decisions), _read_only(bad_frames), _read_only(bad_frames_kept))
@@ -653,16 +685,19 @@ def _unexplained_lines(
             if not all(_READ_FAILED.fullmatch(line) for line in refusal):
                 mismatches.append(f"{where}: a refusal the replay cannot explain: {refusal}")
             continue
-        # A refused goal or path: REFUSED is never logged with another class, and comes
-        # before anything is sent (commands.move_joints, supervisor._take).
-        if event.fault_class is FaultClass.REFUSED:
-            continue
         lines = _fault_lines(event)
         if lines is None:
             mismatches.append(f"{where}: a fault event of unknown layout: {event.message!r}")
             continue
+        # A refused goal or path comes before anything is sent and holds only the gate's
+        # refusal lines (commands.move_joints, supervisor._take); the other classes hold
+        # the other checks' lines after those the replay rebuilt.
+        if event.fault_class is FaultClass.REFUSED:
+            forms = _REFUSED_LINES
+        else:
+            forms = _OTHER_CHECK_LINES
         for line in lines[explained.get(index, 0) :]:
-            if not any(form.fullmatch(line) for form in _OTHER_CHECK_LINES):
+            if not any(form.fullmatch(line) for form in forms):
                 mismatches.append(f"{where}: a fault line the replay cannot explain: {line!r}")
     return mismatches
 

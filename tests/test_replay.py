@@ -1,8 +1,10 @@
 """Unit, session-drill, comparison, and CLI tests for ``hivelab.replay`` (sub-plan 09b)."""
 
 import contextlib
+import dataclasses
 import hashlib
 import math
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -1108,3 +1110,169 @@ def test_replay_cli_exit_statuses_and_stdout(
     with pytest.raises(SystemExit) as exc_info:
         main(["replay"])
     assert exc_info.value.code == 2
+
+
+# --- 8. Regressions for the 09b sci-review MINORs (Claude, after the review) ----------
+
+
+def test_refused_event_lines_must_be_a_refused_goal_or_path(tmp_path: Path) -> None:
+    """MINOR 1: every line of a REFUSED event must be a refused goal or path.
+
+    The real "waypoint i of N: " wording of a refused path is covered by run A of
+    ``test_replay_recognises_all_d4d_real_session_faults``, which reproduces with no mismatch.
+    """
+    arm, clock, limits, run_log, wait_until = make_sim_env(tmp_path / "base")
+    ctrl: ArmController | None = None
+    out_of_range = np.array([limits.joint_position_max_rad[0] + 0.1, 0, 0, 0, 0, 0])
+    op = ScriptedOperator(
+        [
+            (lambda: True, Enable()),
+            (lambda: ctrl.state is SessionState.HOLDING, MoveTo(out_of_range)),
+            (lambda: any("MoveTo refused" in alert for alert in op.alerts), End()),
+        ]
+    )
+    ctrl = _make_controller(arm, limits, run_log, op, clock, wait_until)
+    with run_log:
+        ctrl.run()
+    run_dir = run_log.path.parent
+    # The session's own refused goal reproduces with no mismatch.
+    run, _ = _assert_session_reproduces(run_dir)
+    refused = [e for e in run.events if e.fault_class is FaultClass.REFUSED]
+    assert len(refused) == 1
+    assert "\n- goal: " in refused[0].message
+
+    # A REFUSED event with a line no refusal writes is a mismatch (the review's probe).
+    bogus_db = _copy_run_db(run_dir, tmp_path / "bogus")
+    with contextlib.closing(sqlite3.connect(bogus_db)) as con:
+        con.execute(
+            "UPDATE events SET message = ? WHERE fault_class = 'refused'",
+            ("refused: 1 broken check(s)\n- TOTALLY BOGUS ALIEN MESSAGE",),
+        )
+        con.commit()
+    bogus = read_run(bogus_db)
+    mismatches = compare_with_log(bogus, replay_run(bogus, run_limits(bogus)))
+    assert mismatches == (
+        f"cycle {refused[0].cycle}: a fault line the replay cannot explain: "
+        "'TOTALLY BOGUS ALIEN MESSAGE'",
+    )
+    assert main(["replay", str(bogus_db)]) == 1
+
+    # A REFUSED event that is not a SafetyViolation's layout is a mismatch too.
+    layout_db = _copy_run_db(run_dir, tmp_path / "layout")
+    with contextlib.closing(sqlite3.connect(layout_db)) as con:
+        con.execute("UPDATE events SET message = 'goal refused' WHERE fault_class = 'refused'")
+        con.commit()
+    bad_layout = read_run(layout_db)
+    layout_mismatches = compare_with_log(bad_layout, replay_run(bad_layout, run_limits(bad_layout)))
+    assert len(layout_mismatches) == 1
+    assert "a fault event of unknown layout" in layout_mismatches[0]
+
+
+def test_bad_frames_with_the_same_seq_after_two_enables_count_twice(tmp_path: Path) -> None:
+    """MINOR 2: a frame is named by its Enable too, in case sequence numbers restart."""
+    arm, clock, limits, run_log, wait_until = make_sim_env(tmp_path / "base")
+    ctrl: ArmController | None = None
+    step = 0
+    holding_polls = 0
+    jump_rad = limits.feedback_jump_max_rad + 0.01
+
+    class _TwoEnablesOp(ScriptedOperator):
+        def poll(self):
+            nonlocal step, holding_polls
+            if ctrl.state is SessionState.HOLDING:
+                holding_polls += 1
+            if step == 0:
+                step = 1
+                return Enable()
+            # The first hold is long, so that the second Enable's sequence numbers can be
+            # shifted down onto the first bad frame's and still stay positive.
+            if step == 1 and holding_polls == 40:
+                step = 2
+                arm.inject_implausible(5, offset_rad=jump_rad, count=1)
+            elif step == 2 and holding_polls == 45:
+                step = 3
+                return TorqueOff()
+            elif step == 3 and ctrl.state is SessionState.IDLE:
+                step = 4
+                holding_polls = 0
+                return Enable()
+            elif step == 4 and holding_polls == 5:
+                step = 5
+                arm.inject_implausible(5, offset_rad=jump_rad, count=1)
+            elif step == 5 and holding_polls == 10:
+                step = 6
+                return End()
+            return None
+
+    ctrl = _make_controller(arm, limits, run_log, _TwoEnablesOp(), clock, wait_until)
+    with run_log:
+        ctrl.run()
+    run_dir = run_log.path.parent
+    run, result = _assert_session_reproduces(run_dir)
+    # One bad frame on joint 5 in each Enable, both counted by a kept call (one bad frame
+    # in a row is allowed: a warning, not a fault).
+    bad_cycles = [d.cycle for d in result.decisions if d.bad_frames[4] == 1]
+    assert len(bad_cycles) == 2
+    assert np.array_equal(result.bad_frames, [0, 0, 0, 0, 2, 0])
+    assert np.array_equal(result.bad_frames_kept, [0, 0, 0, 0, 2, 0])
+
+    # Restart joint 5's sequence numbers at the second Enable, so that its bad frame has
+    # the first one's number: the review's probe, which counted 1 before the fix.
+    seq_first = int(run.readings[bad_cycles[0] - 1].seq[4])
+    seq_second = int(run.readings[bad_cycles[1] - 1].seq[4])
+    enables = [
+        e for e in run.events if e.kind == "state" and e.message.startswith("IDLE -> HOLDING")
+    ]
+    assert len(enables) == 2
+    second_startup_first = int(re.search(r"cycles (\d+)-", enables[1].message)[1])
+    shift = seq_second - seq_first
+    assert int(run.readings[second_startup_first - 1].seq[4]) - shift >= 1
+    reset_db = _copy_run_db(run_dir, tmp_path / "seq_reset")
+    with contextlib.closing(sqlite3.connect(reset_db)) as con:
+        con.execute(
+            "UPDATE readings SET seq_5 = seq_5 - ? WHERE cycle >= ?", (shift, second_startup_first)
+        )
+        con.commit()
+    reset = read_run(reset_db)
+    assert reset.readings[bad_cycles[0] - 1].seq[4] == reset.readings[bad_cycles[1] - 1].seq[4]
+    reset_result = replay_run(reset, run_limits(reset))
+    assert np.array_equal(reset_result.bad_frames, [0, 0, 0, 0, 2, 0])
+    assert np.array_equal(reset_result.bad_frames_kept, [0, 0, 0, 0, 2, 0])
+
+
+def test_events_after_the_last_reading_are_read_too(tmp_path: Path) -> None:
+    """MINOR 3: a malformed move_start logged after the last reading stops the replay."""
+    arm, clock, limits, run_log, wait_until = make_sim_env(tmp_path / "base")
+    op = ScriptedOperator([(lambda: True, Enable()), (lambda: True, End())])
+    with run_log:
+        _make_controller(arm, limits, run_log, op, clock, wait_until).run()
+    run_dir = run_log.path.parent
+    # The session's own last events follow its last reading, and are read without error.
+    run, _ = _assert_session_reproduces(run_dir)
+    assert any(e.kind == "state" and e.cycle == len(run.readings) for e in run.events)
+
+    trailing_db = _copy_run_db(run_dir, tmp_path / "trailing")
+    with contextlib.closing(sqlite3.connect(trailing_db)) as con:
+        con.execute(
+            "INSERT INTO events (cycle, read_time_s, wall_time_utc, kind, message) "
+            "SELECT MAX(cycle), 0.0, '2026-12-18T00:00:00+00:00', 'move_start', "
+            "'q_goal_rad [0.0] from q_held_rad [0.0]' FROM readings"
+        )
+        con.commit()
+    trailing = read_run(trailing_db)
+    assert trailing.events[-1].kind == "move_start"
+    assert trailing.events[-1].cycle == len(trailing.readings)
+    with pytest.raises(ReplayError, match="parking"):
+        replay_run(trailing, run_limits(trailing))
+    assert main(["replay", str(trailing_db)]) == 1
+
+
+@pytest.mark.parametrize("column", ["limits_csv", "limits_sha256"])
+def test_run_limits_refuses_limits_that_are_not_text(tmp_path: Path, column: str) -> None:
+    """MINOR 4: NULL limits text or hash is an altered file (ReplayError), not a crash."""
+    with RunLog(tmp_path / "runs", backend="sim", limits=load_limits()) as run_log:
+        pass
+    run = read_run(run_log.path)
+    altered = dataclasses.replace(run, run={**run.run, column: None})
+    with pytest.raises(ReplayError, match="not text"):
+        run_limits(altered)

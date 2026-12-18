@@ -470,5 +470,6 @@ def check_path(
             if reasons:
                 raise SafetyViolation(reasons, FaultClass.REFUSED)
         except SafetyViolation as refusal:
+            # This prefix is read by replay.py (09b).
             prefixed = [f"waypoint {i + 1} of {n}: {reason}" for reason in refusal.reasons]
             raise SafetyViolation(prefixed, FaultClass.REFUSED) from None

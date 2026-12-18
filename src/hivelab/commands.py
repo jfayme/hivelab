@@ -490,6 +490,7 @@ def move_joints(
     try:
         check_target(q_goal, limits)
     except SafetyViolation as refusal:
+        # This wording, and check_path's "waypoint i of N: ", is read by replay.py (09b).
         move.fail([(FaultClass.REFUSED, f"goal: {reason}") for reason in refusal.reasons])
 
     # Steps 3-4: plan from the held target, then check every waypoint before sending any.
