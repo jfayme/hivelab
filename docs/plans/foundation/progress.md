@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
 - **Overall progress:** 15 / 19 increments complete (79%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17; 9b replay and 9c pose A added 2026-12-18); Gate 1 passed 2026-12-15
-- **Current focus:** Step 9b (`hivelab replay`, `c5f6788`, `ffd1f11`) and Step 9c (`pose_a` in `robot_limits.csv`, `614b65a`, `6ea59cc`) **`DONE`** 2026-12-18, awaiting `sci-review` on both, then Gate 2 offline sign-off before Ubuntu. Inc 9 (`hivelab mirror`) `DONE`, `sci-review` `SAFE TO MERGE`, its 3 MINORs fixed (`0d81138`). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` is not pushed until then.
+- **Current focus:** Step 9b (`hivelab replay`, `c5f6788`, `ffd1f11`) and Step 9c (`pose_a` in `robot_limits.csv`, `614b65a`, `6ea59cc`) **`DONE`** 2026-12-18, `sci-review` `SAFE TO MERGE` on both (9b: 4 MINORs fixed in `7b3ea71`; 9c: no findings); next, Gate 2 offline sign-off before Ubuntu. Inc 9 (`hivelab mirror`) `DONE`, `sci-review` `SAFE TO MERGE`, its 3 MINORs fixed (`0d81138`). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` pushed to `origin` on 2026-12-18 at your request, before that review; it is not merged.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -37,8 +37,8 @@
 | 8a | `move_joints` command and run log (Parts A and B) | 1 · offline | Claude / Gemini (CSV: you) | DONE | [08a-move-joints.md](./08a-move-joints.md) | `9d6085e`, `5b3ea38`, `5bb19ef`, `82598d1`, `6d24728`, `cbb9d2c` | `pytest tests/test_runlog.py tests/test_commands.py tests/test_limits.py tests/test_constants.py`: 115 passed (14 runlog, 17 commands, 77 limits, 7 constants); fast suite: 809 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini (CSV: you) | DONE (re-check SAFE TO MERGE) | [08b-arm-controller.md](./08b-arm-controller.md) | `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f` | fast suite: 849 passed, 2 skipped; `ruff` + pre-commit clean; re-check `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR) |
 | 9 | `hivelab mirror` | 1 · offline | Claude / Gemini (swapped at your request) | DONE (sci-review SAFE TO MERGE; 3-MINOR polish done) | [09-mirror.md](./09-mirror.md) | `60b84d5`, `8cda25d`, `fab2563`, `0d81138` | `pytest tests/test_mirror.py`: 19 passed; fast suite: 868 passed, 2 skipped; `ruff` + pre-commit clean; `sci-review` `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR, 3 MINOR) |
-| 9b | `hivelab replay` (Parts A and B) | 1 · offline | Claude / Gemini | DONE (awaiting sci-review) | [09b-replay.md](./09b-replay.md) | `c5f6788`, `ffd1f11` | `pytest tests/test_replay.py tests/test_runlog.py tests/test_feedback.py`: 100 passed (15 replay); fast suite: 888 passed, 2 skipped; `ruff` + pre-commit clean |
-| 9c | Pose A in the limits file (Gate 2) | 1 · offline | Claude / Gemini (CSV: you) | DONE (awaiting sci-review) | [09c-pose-a.md](./09c-pose-a.md) | `614b65a`, `6ea59cc` | `pytest tests/test_limits.py tests/test_limit_names.py tests/test_pose_a.py`: 98 passed (3 new limits, 2 pose A); fast suite: 888 passed, 2 skipped; `ruff` + pre-commit clean |
+| 9b | `hivelab replay` (Parts A and B) | 1 · offline | Claude / Gemini | DONE (sci-review SAFE TO MERGE; 4-MINOR polish done) | [09b-replay.md](./09b-replay.md) | `c5f6788`, `ffd1f11`, `7b3ea71` | `pytest tests/test_replay.py tests/test_runlog.py tests/test_feedback.py`: 100 passed (15 replay); after the polish, 20 replay tests; fast suite: 893 passed, 2 skipped; `ruff` + pre-commit clean |
+| 9c | Pose A in the limits file (Gate 2) | 1 · offline | Claude / Gemini (CSV: you) | DONE (sci-review SAFE TO MERGE) | [09c-pose-a.md](./09c-pose-a.md) | `614b65a`, `6ea59cc` | `pytest tests/test_limits.py tests/test_limit_names.py tests/test_pose_a.py`: 98 passed (3 new limits, 2 pose A); fast suite: 888 passed, 2 skipped; `ruff` + pre-commit clean |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
 | 11 | `MotorBridgeArm`, commands | 3 · Ubuntu, powered | Claude / Gemini | PENDING | — | — | — |
 | 12 | `hivelab move-joints` | 3 · Ubuntu, powered | Gemini / Claude | PENDING | — | — | — |
@@ -785,6 +785,15 @@
   - `pytest tests/test_replay.py tests/test_runlog.py tests/test_feedback.py -q`: `100 passed, 2 warnings in 23.50s`;
   - `pytest -q -m "not slow and not hardware"`: `888 passed, 2 skipped, 2 warnings in 56.00s`;
   - `ruff check .` (`All checks passed!`), `ruff format --check .` (`86 files already formatted`), and pre-commit hooks passed.
+- **Sci-review (Gemini, 2026-12-18, diff mode, `c5f6788` and `ffd1f11`):** `SAFE TO MERGE`, 0 BLOCKER, 0 MAJOR, 4 MINOR. Gemini's review of its own tests (`ffd1f11`) is not independent: for your Phase 8 diff review.
+- **Polish of the 4 MINORs (Claude, 2026-12-18, `7b3ea71`):**
+  1. A REFUSED event was skipped whole; now each of its lines must be a refused goal (`goal: ...`) or path (`waypoint i of N: ...`), else it is a mismatch.
+  2. Bad frames were told apart by joint and `seq` only; now also by the Enable they follow, in case sequence numbers restart between Enables (they do not with `SimArm`; `MotorBridgeArm`'s are not known yet).
+  3. Events logged after the last reading were never read; now they are, so a malformed trailing `move_start` stops the replay as one before a reading does.
+  4. `run_limits` crashed with `AttributeError` on NULL limits text or hash; it now raises `ReplayError` (exit 1).
+  - Comments mark the REFUSED wordings in `commands.py`, `supervisor.py` and `gate.py` as read by `replay.py`.
+  - Five regression tests at the end of `tests/test_replay.py` reproduce the review's probes; all five fail on the code before `7b3ea71`. Claude wrote them, so they are not independent of the fix: Gemini or you can check them in Phase 8.
+  - Verification: `tests/test_replay.py` 20 passed; fast suite 893 passed, 2 skipped, the same 2 third-party warnings; `ruff check` and `ruff format --check` clean; pre-commit passed.
 
 ### Step 9c — Pose A in the limits file (`DONE` · 2026-12-18)
 - **Sub-plan:** [09c-pose-a.md](./09c-pose-a.md) (Claude, 2026-12-18), from your Inc 9 decision Q2.
@@ -827,3 +836,4 @@
   - `pytest tests/test_limits.py tests/test_limit_names.py tests/test_pose_a.py -q`: `98 passed, 2 warnings in 3.66s`;
   - `pytest -q -m "not slow and not hardware"`: `888 passed, 2 skipped, 2 warnings in 56.00s`;
   - `ruff check .` (`All checks passed!`), `ruff format --check .` (`86 files already formatted`), and pre-commit hooks passed.
+- **Sci-review (Gemini, 2026-12-18, diff mode, `614b65a` and `6ea59cc`):** `SAFE TO MERGE`, 0 BLOCKER, 0 MAJOR, 0 MINOR. Gemini recomputed pose A's figures on its own (tool park → A, 188 waypoints, peak tool speed 0.0798 m/s, the path margins, gravity ratio 0.519 against 0.582 at park), and they match this log. Its review of its own tests (`6ea59cc`) is not independent: for your Phase 8 diff review.
