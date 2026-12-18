@@ -7,8 +7,14 @@ name = "hivelab"
 version = "0.1.0"
 requires-python = ">=3.13"
 
+[project.scripts]
+hivelab = "hivelab.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+hivelab = ["assets/**/*"]
 
 [tool.ruff]
 line-length = 100

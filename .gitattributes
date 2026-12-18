@@ -1,1 +1,5 @@
 * text=auto eol=lf
+
+# Copied third-party files stay byte-identical to upstream (their sha256 is checked)
+src/hivelab/assets/rebot_b601_rs/ReBot_Arm_RS.urdf -text
+src/hivelab/assets/rebot_b601_rs/LICENSE -text

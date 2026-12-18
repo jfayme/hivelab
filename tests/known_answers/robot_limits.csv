@@ -23,15 +23,15 @@ joint3,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits r
 joint4,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
 joint5,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
 joint6,acceleration_max,0.5,0,rad/s^2,human decision 2026-12-14 (Lavish limits review): uniform 0.50 rad/s^2 across J1-J6,JFA,2026-12-14
-tcp,speed_max,0.25,0,m/s,human decision 2026-12-14 (Lavish limits review): ISO 10218-1 reduced speed cap,JFA,2026-12-14
-workspace,x_min,0.05,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box; paired with 0.16 m base keep-out and moving-joint J3-J6 >= 0.08 m table clearance,JFA,2026-12-14
-workspace,x_max,0.53,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box (horizontal reach also capped at 0.5278 m),JFA,2026-12-14
-workspace,y_min,-0.5,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box,JFA,2026-12-14
-workspace,y_max,0.5,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box,JFA,2026-12-14
-workspace,z_min,0.1,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table TCP floor (lower on sci- branch when picking bench vials),JFA,2026-12-14
-workspace,z_max,0.65,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table ceiling (compatible with horizontal 0.5278 m reach_max),JFA,2026-12-14
-workspace,reach_max,0.5278,0,m,human decision 2026-12-11: 0.7 x Seeed reach 0.754 m (with gripper); horizontal distance of gripper_end from the base_link z axis,JFA,2026-12-11
-workspace,base_keepout_radius,0.16,0,m,human decision 2026-12-14 (Lavish limits review): clears base_link.STL 0.122 m corner radius + cable margin,JFA,2026-12-14
+task_space,tcp_speed_max,0.25,0,m/s,human decision 2026-12-14 (Lavish limits review): ISO 10218-1 reduced speed cap,JFA,2026-12-14
+task_space,x_min,0.05,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box; paired with 0.16 m base keep-out and moving-joint J3-J6 >= 0.08 m table clearance,JFA,2026-12-14
+task_space,x_max,0.53,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box (horizontal reach also capped at 0.5278 m),JFA,2026-12-14
+task_space,y_min,-0.5,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box,JFA,2026-12-14
+task_space,y_max,0.5,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table box,JFA,2026-12-14
+task_space,z_min,0.1,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table TCP floor (lower on sci- branch when picking bench vials),JFA,2026-12-14
+task_space,z_max,0.65,0,m,human decision 2026-12-14 (Lavish limits review): M1 clear-table ceiling (compatible with horizontal 0.5278 m reach_max),JFA,2026-12-14
+task_space,reach_max,0.5278,0,m,human decision 2026-12-11: 0.7 x Seeed reach 0.754 m (with gripper); horizontal distance of gripper_end from the base_link z axis,JFA,2026-12-11
+task_space,base_keepout_radius,0.16,0,m,human decision 2026-12-14 (Lavish limits review): clears base_link.STL 0.122 m corner radius + cable margin,JFA,2026-12-14
 park_pose,joint1,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
 park_pose,joint2,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
 park_pose,joint3,0,0,rad,human decision 2026-12-14 (Lavish limits review): folded zero pose (self-supporting; passes workspace and J3-J6 checks),JFA,2026-12-14
@@ -58,7 +58,7 @@ motor,temperature_park_and_cool,90,0,degC,human decision 2026-12-14 (Lavish limi
 motor,temperature_final,125,0,degC,human decision 2026-12-11 and confirmed 2026-12-14 (Lavish limits review): ~20 degC below RobStride 145 degC cut-out; emergency action = torque_off (not hold),JFA,2026-12-14
 motor,temperature_resume,60,0,degC,human decision 2026-12-14 (Lavish limits review): 30 degC cooling margin below 90 degC park-and-cool; requires explicit human confirmation (no auto-resume),JFA,2026-12-14
 fault,stop_behaviour,hold,0,hold|damp|torque_off,human decision 2026-12-14 (Lavish limits review): 2-layer fault response (Layer 1 hold last_commanded never live feedback; Layer 2 alert-only >60 s; Class A thermal Option 1 safe-path park; never auto-move on collision/stale CAN; 125 degC & 48 V E-stop = torque_off),JFA,2026-12-14
-workspace,joint_z_min,0.08,0,m,human decision 2026-12-14: origins of joints 3-6 at least this far above the table (base origin),JFA,2026-12-14
+arm_clearance,joint_z_min,0.08,0,m,human decision 2026-12-14: origins of joints 3-6 at least this far above the table (base origin),JFA,2026-12-14
 joint1,gravity_ff_max,12,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
 joint2,gravity_ff_max,16,0,N*m,human decision 2026-12-14 (Lavish limits check): cap on the Pinocchio gravity feed-forward; empty arm needs up to 14.2 N*m inside the workspace (12% margin); payload-sized caps deferred,JFA,2026-12-14
 joint3,gravity_ff_max,12,0,N*m,human decision 2026-12-14: cap on the Pinocchio gravity feed-forward,JFA,2026-12-14
@@ -68,3 +68,16 @@ joint6,gravity_ff_max,4,0,N*m,human decision 2026-12-14: cap on the Pinocchio gr
 tracking,grace_s,0.10,0,s,human decision 2026-12-14 (Lavish limits check): a tracking error above joint_error_max must last this long (5 cycles at 50 Hz) to count as a fault,JFA,2026-12-14
 feedback,jump_max,0.025,0,rad,human decision 2026-12-15 (Gate 1 H2): a joint reading that moves more than this in one cycle is implausible; catches the 0.0425 rad J5 bad reading of 2026-12-11 (largest real step 0.007 rad),JFA,2026-12-15
 park,z_clear,0.50,0,m,human decision 2026-12-14 (Lavish limits check): tool height for the safe park route (lift then move); reachable at every radius,JFA,2026-12-14
+feedback,bad_in_a_row_max,1,0,count,human decision 2026-12-15 (Gate 1; foundation.md section 6) and confirmed 2026-12-17 (step 5b R3): two bad readings in a row on one motor stop motion,JFA,2026-12-17
+feedback,startup_readings_min,3,0,count,human decision 2026-12-15 (Gate 1 H2) and confirmed 2026-12-17 (step 5b R3): at least three readings with distinct sequence numbers per motor before enable(),JFA,2026-12-17
+feedback,speed_max,0.5,0,rad/s,human decision 2026-12-17 (question 10 option (b) of 2026-12-16): provisional; the highest measured joint speed a correct move may show; simulated correct moves read at most 0.454 rad/s with the 16-bit decode and 1 ms of frame-time jitter (notebooks/speed-max-2026-12-17); lock at Inc 13 from the measured speed of correct powered moves,JFA,2026-12-17
+settle,timeout_s,2.0,0,s,human decision 2026-12-17 (question 11 option (a); sub-plan 08a R1): provisional; the longest time after the last waypoint for every joint to read within the settle tolerance before the move holds and raises STOP_AND_ALERT; more than twice the 0.7-0.9 s hardware estimate at the tracking limit; re-check against the Inc 13 holds,JFA,2026-12-17
+runlog,writer_lag_max,2.0,0,s,human decision 2026-12-17 (sub-plan 08a R2; 05b D12): provisional; the longest a logged row may wait before it is committed to disk before the move holds and raises STOP_AND_ALERT; above the 1 s commit period (RUNLOG_COMMIT_PERIOD_S) plus the worst commit time measured; re-measure on the Ubuntu control host,JFA,2026-12-17
+runlog,disk_free_min,5,0,GB,human decision 2026-12-17 (sub-plan 05b R8; 08a R5): at least 5 GB free plus 85 MB per planned hour of run log before a session enables the motors; fail loudly if not (08b D11),JFA,2026-12-18
+session,hold_alert,60,0,s,human decision 2026-12-14 (foundation.md section 6 Layer 2 item 1): a hold that reaches 60 s raises an alert only and again at each further 60 s; nothing moves on a timer,JFA,2026-12-18
+pose_a,joint1,-0.3,0,rad,human decision 2026-12-18 (Gate 2): Claude's recommendation accepted after hivelab mirror preview; all six joints move; tool rises 0.16 m to mid box height; passes check_target and check_path park<->A,JFA,2026-12-18
+pose_a,joint2,0.4,0,rad,human decision 2026-12-18 (Gate 2): Claude's recommendation accepted after hivelab mirror preview; all six joints move; tool rises 0.16 m to mid box height; passes check_target and check_path park<->A,JFA,2026-12-18
+pose_a,joint3,0.7,0,rad,human decision 2026-12-18 (Gate 2): Claude's recommendation accepted after hivelab mirror preview; all six joints move; tool rises 0.16 m to mid box height; passes check_target and check_path park<->A,JFA,2026-12-18
+pose_a,joint4,-0.3,0,rad,human decision 2026-12-18 (Gate 2): Claude's recommendation accepted after hivelab mirror preview; all six joints move; tool rises 0.16 m to mid box height; passes check_target and check_path park<->A,JFA,2026-12-18
+pose_a,joint5,-0.3,0,rad,human decision 2026-12-18 (Gate 2): Claude's recommendation accepted after hivelab mirror preview; all six joints move; tool rises 0.16 m to mid box height; passes check_target and check_path park<->A,JFA,2026-12-18
+pose_a,joint6,-0.3,0,rad,human decision 2026-12-18 (Gate 2): Claude's recommendation accepted after hivelab mirror preview; all six joints move; tool rises 0.16 m to mid box height; passes check_target and check_path park<->A,JFA,2026-12-18
