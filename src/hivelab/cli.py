@@ -6,7 +6,6 @@ for ``--hardware`` until ``MotorBridgeArm`` exists (Inc 10).
 """
 
 import argparse
-import math
 import sys
 import time
 from collections.abc import Sequence
@@ -16,7 +15,7 @@ import numpy as np
 
 from hivelab.arm.backend import ArmBackendError
 from hivelab.arm.sim import SimArm
-from hivelab.mirror import MeshcatArmView, preview_pose, run_mirror
+from hivelab.mirror import MeshcatArmView, duration_cycles, preview_pose, run_mirror
 from hivelab.safety.limits import load_limits
 
 # The meshes are not in git (data/README.md). They are found from this file, three
@@ -68,8 +67,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--pose-rad previews a pose on the simulated arm, not with --hardware")
         print("hivelab mirror --hardware: MotorBridgeArm arrives in Inc 10; nothing was opened")
         return 2
-    if args.duration_s is not None and not (math.isfinite(args.duration_s) and args.duration_s > 0):
-        parser.error(f"--duration-s must be a positive number of seconds, got {args.duration_s}")
+    # The same rule as run_mirror's, checked here so a bad value is a usage error before
+    # the viewer starts.
+    if args.duration_s is not None:
+        try:
+            duration_cycles(args.duration_s)
+        except ValueError as error:
+            parser.error(f"--duration-s: {error}")
 
     limits = load_limits()
     # The simulated arm is built before the viewer, which takes about 1.4 s to start, so

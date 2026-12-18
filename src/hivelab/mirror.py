@@ -133,7 +133,7 @@ class MirrorSummary:
     Attributes
     ----------
     cycles : int
-        Readings taken.
+        Readings judged.
     overruns : int
         Cycles that started more than one ``CONTROL_PERIOD_S`` late.
     restarts : int
@@ -194,6 +194,25 @@ def _report_text(
     return "\n".join(lines)
 
 
+def duration_cycles(duration_s: float) -> int:
+    """Return how many readings a run of ``duration_s`` seconds takes, at least one.
+
+    Raises
+    ------
+    TypeError
+        If ``duration_s`` is not a real number (a bool included).
+    ValueError
+        If it is not finite and positive, or so long that its cycle count is not finite.
+    """
+    duration_s = checked_real("duration_s", duration_s, positive=True)
+    # 1e308 s is finite, but divided by the 0.02 s period it overflows to inf, which
+    # round() cannot take (sci-review MINOR 1).
+    n_cycles = duration_s / CONTROL_PERIOD_S
+    if not math.isfinite(n_cycles):
+        raise ValueError(f"duration_s {duration_s!r} s is too long: its cycle count is not finite")
+    return max(1, round(n_cycles))
+
+
 def run_mirror(
     read_state: Callable[[], JointState],
     limits: RobotLimits,
@@ -221,8 +240,8 @@ def run_mirror(
     wait_until : callable
         Returns at or after the clock time it is given; it must sleep, not spin.
     duration_s : float or None
-        How long to run, in s, rounded to whole cycles (at least one); None runs until
-        Ctrl-C.
+        How long to run, in s, rounded to whole cycles by ``duration_cycles``; None runs
+        until Ctrl-C.
 
     Returns
     -------
@@ -246,10 +265,7 @@ def run_mirror(
         if not callable(value):
             raise TypeError(f"{name} must be callable, got {value!r}")
     judge = MirrorJudge(limits)
-    n_cycles = None
-    if duration_s is not None:
-        duration_s = checked_real("duration_s", duration_s, positive=True)
-        n_cycles = max(1, round(duration_s / CONTROL_PERIOD_S))
+    n_cycles = None if duration_s is None else duration_cycles(duration_s)
 
     cycle = overruns = untrusted = not_drawn = with_reasons = 0
     latest: tuple[float, Verdict] | None = None  # the latest reading that had reasons
@@ -265,19 +281,21 @@ def run_mirror(
                 overruns += 1
             state = read_state()
             verdict = judge.judge(state)
+            # Counted as soon as it is judged, so a Ctrl-C inside show() or report()
+            # cannot leave a judged reading out of the summary (sci-review MINOR 3).
             if not verdict.trusted:
                 untrusted += 1
             if verdict.reasons:
                 with_reasons += 1
                 latest = (state.read_time_s - t0_s, verdict)
+            cycle += 1
 
             # The first reading is drawn, then every 5th.
-            if cycle % _DRAW_EVERY_CYCLES == 0:
+            if (cycle - 1) % _DRAW_EVERY_CYCLES == 0:
                 if np.all(np.isfinite(state.q_rad)):
                     show(state.q_rad)
                 else:
                     not_drawn += 1
-            cycle += 1
             if cycle % _REPORT_EVERY_CYCLES == 0:
                 status = "trusted" if verdict.trusted else "not trusted"
                 counts = (
@@ -419,7 +437,8 @@ class MeshcatArmView:
     Raises
     ------
     FileNotFoundError
-        If ``mesh_dir`` is not a folder; checked before any viewer starts.
+        If ``mesh_dir`` is not a folder, or a mesh the URDF names is not in it; both are
+        checked before any viewer starts.
     """
 
     def __init__(self, mesh_dir: Path, limits: RobotLimits | None = None) -> None:
@@ -431,9 +450,19 @@ class MeshcatArmView:
             )
         # The URDF names its meshes "../meshes/...", and Pinocchio looks for them in each
         # package directory, so the meshes folder itself resolves them (09 section 2).
-        model, visual_model = pin.buildModelsFromUrdf(
-            str(URDF_PATH), package_dirs=[str(mesh_dir)], geometry_types=pin.GeometryType.VISUAL
-        )
+        try:
+            model, visual_model = pin.buildModelsFromUrdf(
+                str(URDF_PATH),
+                package_dirs=[str(mesh_dir)],
+                geometry_types=pin.GeometryType.VISUAL,
+            )
+        except ValueError as error:
+            # Pinocchio raises ValueError for a mesh it cannot find, as in a partial copy
+            # of the folder (sci-review MINOR 2). Its own message is kept.
+            raise FileNotFoundError(
+                f"the meshes folder {mesh_dir} is incomplete ({error}); "
+                "data/README.md says how to fetch the meshes"
+            ) from error
         if not model.existFrame(TCP_FRAME):
             raise ValueError(f"the model has no frame named {TCP_FRAME!r}")
         full_model_q(model, np.zeros(N_JOINTS))  # checks the joint names before drawing

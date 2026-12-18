@@ -21,6 +21,7 @@ from hivelab.mirror import (
     MirrorSummary,
     Verdict,
     draw_limits,
+    duration_cycles,
     full_model_q,
     preview_pose,
     run_mirror,
@@ -841,3 +842,85 @@ def test_cli_main_missing_mesh_dir_and_lost_bus_return_1(
     rc_bus = cli_module.main(["mirror", "--duration-s", "0.1"])
     assert rc_bus == 1
     assert "cannot be read, the view is stopped" in capsys.readouterr().out
+
+
+# --- 7. Step 09 sci-review MINOR regressions (polish) -------------------------
+
+
+def test_duration_too_long_for_a_finite_cycle_count_is_a_value_error() -> None:
+    """1e308 s is finite but its cycle count is not: ValueError, never OverflowError (MINOR 1)."""
+    # 1e308 / 0.02 overflows to inf; round(inf) would raise OverflowError.
+    assert math.isinf(1e308 / CONTROL_PERIOD_S)
+    with pytest.raises(ValueError, match="not finite"):
+        duration_cycles(1e308)
+
+    clock = ManualClock(0.0)
+    with pytest.raises(ValueError, match="not finite"):
+        run_mirror(
+            lambda: _make_state(),
+            load_limits(),
+            show=lambda _: None,
+            report=lambda _: None,
+            clock=clock,
+            wait_until=_advance_clock(clock),
+            duration_s=1e308,
+        )
+    # The CLI checks it with the same rule, as a usage error before the viewer starts.
+    with pytest.raises(SystemExit) as exc_info:
+        cli_module.main(["mirror", "--duration-s", "1e308"])
+    assert exc_info.value.code == 2
+
+    # Ordinary durations still round to whole cycles, at least one.
+    assert duration_cycles(1.0) == round(1.0 / CONTROL_PERIOD_S)
+    assert duration_cycles(0.1 * CONTROL_PERIOD_S) == 1
+
+
+def test_existing_but_incomplete_mesh_dir_raises_file_not_found_and_cli_returns_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A meshes folder that exists but lacks the URDF's meshes fails cleanly (MINOR 2)."""
+    empty_dir = tmp_path / "meshes"
+    empty_dir.mkdir()
+    with pytest.raises(FileNotFoundError) as exc_info:
+        MeshcatArmView(empty_dir)
+    message = str(exc_info.value)
+    assert str(empty_dir) in message
+    assert "data/README.md" in message
+    # Pinocchio's own error is chained, so the missing mesh is still named.
+    assert isinstance(exc_info.value.__cause__, ValueError)
+
+    rc = cli_module.main(["mirror", "--mesh-dir", str(empty_dir)])
+    assert rc == 1
+    assert "data/README.md" in capsys.readouterr().err
+
+
+def test_ctrl_c_inside_show_still_counts_the_judged_reading() -> None:
+    """A Ctrl-C in show() leaves summary.cycles equal to the readings judged (MINOR 3)."""
+    clock = ManualClock(0.0)
+    reads = 0
+    shows = 0
+
+    def read_seq() -> JointState:
+        nonlocal reads
+        reads += 1
+        return _make_state(seq=np.full(N_JOINTS, reads), read_time_s=clock())
+
+    def interrupting_show(_q: np.ndarray) -> None:
+        # Readings 1 and 6 are drawn (D3); the second draw is interrupted.
+        nonlocal shows
+        shows += 1
+        if shows == 2:
+            raise KeyboardInterrupt
+
+    summary = run_mirror(
+        read_seq,
+        load_limits(),
+        show=interrupting_show,
+        report=lambda _: None,
+        clock=clock,
+        wait_until=_advance_clock(clock),
+        duration_s=None,
+    )
+    # Every reading is judged right after it is read, so the two counts must agree.
+    assert reads == 6
+    assert summary.cycles == reads
