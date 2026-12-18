@@ -2,8 +2,8 @@
 
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
-- **Overall progress:** 13 / 17 increments complete (76%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 9 (`hivelab mirror`) **`sci-review` `SAFE TO MERGE`** 2026-12-18 (0 BLOCKER, 0 MAJOR, 3 MINOR; `8cda25d` reviewed independently, `fab2563` written by Gemini). You chose: (1) patch the 3 MINOR polish items in a quick commit (`DONE`, `0d81138`), (2) store Gate 2's Pose A as named rows (`pose_a,joint1..6`) in `tests/known_answers/robot_limits.csv`, and (3) start **Gate 2** (previewing poses in `hivelab mirror`) + have Claude plan **`hivelab replay`** (Step 8b R5). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` is not pushed until then.
+- **Overall progress:** 13 / 19 increments complete (68%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17; 9b replay and 9c pose A added 2026-12-18); Gate 1 passed 2026-12-15
+- **Current focus:** Step 9b (`hivelab replay`) and Step 9c (pose A in the limits file) **`PLANNED`** 2026-12-18, both awaiting Gemini's pre-check, then your approval ([09b-replay.md](./09b-replay.md): D6 is yours to choose; [09c-pose-a.md](./09c-pose-a.md): built once you have chosen pose A). Inc 9 (`hivelab mirror`) `DONE`, `sci-review` `SAFE TO MERGE`, its 3 MINORs fixed (`0d81138`). Your Inc 9 decisions: (1) the polish (`DONE`), (2) Pose A as named rows `pose_a,joint1..6` in `tests/known_answers/robot_limits.csv` (schema in 09c), (3) start **Gate 2** (preview poses in `hivelab mirror`) and plan **`hivelab replay`** (09b). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` is not pushed until then.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -37,6 +37,8 @@
 | 8a | `move_joints` command and run log (Parts A and B) | 1 · offline | Claude / Gemini (CSV: you) | DONE | [08a-move-joints.md](./08a-move-joints.md) | `9d6085e`, `5b3ea38`, `5bb19ef`, `82598d1`, `6d24728`, `cbb9d2c` | `pytest tests/test_runlog.py tests/test_commands.py tests/test_limits.py tests/test_constants.py`: 115 passed (14 runlog, 17 commands, 77 limits, 7 constants); fast suite: 809 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini (CSV: you) | DONE (re-check SAFE TO MERGE) | [08b-arm-controller.md](./08b-arm-controller.md) | `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f` | fast suite: 849 passed, 2 skipped; `ruff` + pre-commit clean; re-check `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR) |
 | 9 | `hivelab mirror` | 1 · offline | Claude / Gemini (swapped at your request) | DONE (sci-review SAFE TO MERGE; 3-MINOR polish done) | [09-mirror.md](./09-mirror.md) | `60b84d5`, `8cda25d`, `fab2563`, `0d81138` | `pytest tests/test_mirror.py`: 19 passed; fast suite: 868 passed, 2 skipped; `ruff` + pre-commit clean; `sci-review` `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR, 3 MINOR) |
+| 9b | `hivelab replay` (Parts A and B) | 1 · offline | Claude / Gemini | PLANNED | [09b-replay.md](./09b-replay.md) | — | — |
+| 9c | Pose A in the limits file (Gate 2) | 1 · offline | Claude / Gemini (CSV: you) | PLANNED | [09c-pose-a.md](./09c-pose-a.md) | — | — |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
 | 11 | `MotorBridgeArm`, commands | 3 · Ubuntu, powered | Claude / Gemini | PENDING | — | — | — |
 | 12 | `hivelab move-joints` | 3 · Ubuntu, powered | Gemini / Claude | PENDING | — | — | — |
@@ -748,3 +750,23 @@
   - `summary.restarts >= 4` in the read-only fault test is a lower bound; the run gives exactly 4.
   - Claude did not change these, as they are Gemini's tests; they can go into Phase 8's diff review or a later test commit.
 - **Seen, not changed (for your decision):** the fast suite's 2 warnings are third-party `DeprecationWarning`s from inside site-packages, both first imported by `mirror.py` (Inc 9): Pinocchio 3.9's `pinocchio/visualize/meshcat_visualizer.py` imports `hppfcl` ("update your 'hppfcl' imports to 'coal'"), and meshcat 0.3.2's `meshcat/servers/zmqserver.py` imports `zmq.eventloop.ioloop`. Neither is in this repo's code; the fix is upstream (a newer Pinocchio or meshcat), or a `filterwarnings` entry naming exactly these two messages, which would hide them.
+
+### Step 9b — `hivelab replay` (`PLANNED` · 2026-12-18)
+- **Sub-plan:** [09b-replay.md](./09b-replay.md) (Claude, 2026-12-18), from 05b D11 and D7a (R6), 08a D7 (R4), 08b D11 and D12 (R5) and your Inc 9 decision Q3. Claude builds, Gemini tests and runs the pre-check and the sci-review.
+- **In short:** `hivelab replay <run>` runs `start_feedback` and `check_state` again over a run's recorded readings, with the run's own limits text (its SHA-256 checked). It rebuilds every decision of the session, recovers the warnings and bad frames a raising call dropped (D7a), and checks the rebuilt decisions against the event log.
+- **Two parts:**
+  - Part A rebuilds the decisions: about 210 lines, including `FeedbackFault.warnings` in `feedback.py` (additive; D3).
+  - Part B compares them with the log: about 140 lines, including `WarningEpisodes` moved out of `RunLog`, so that both share one copy.
+- **Found while planning:** `FeedbackFault` keeps a raising call's bad frames (in its `history`), but not its warnings. 05b R6 deferred their recovery to the replay, so the replay needs D3's small change to `feedback.py`. It changes no decision, and every existing feedback test must pass unchanged.
+- **For your decision:** D6, what the replay does when the code has changed since the run. Claude recommends (a): replay with this code, and say so in the report's first lines.
+- **Pre-check (sci-):** awaiting Gemini.
+- **Approved:** not yet.
+
+### Step 9c — Pose A in the limits file (`PLANNED` · 2026-12-18)
+- **Sub-plan:** [09c-pose-a.md](./09c-pose-a.md) (Claude, 2026-12-18), from your Inc 9 decision Q2.
+- **The schema:** six rows of yours, `pose_a,jointN,<angle>,0,rad,<source>,<verified_by>,<date>`, loaded as `RobotLimits.pose_a_rad`, checked against the joint ranges as the park pose is.
+  - Gate 2's criterion (`check_target`; `check_path` from park to A and from A to park) is a test on the committed values, because the gate cannot be imported by the loader.
+  - Claude's loader change and your rows land in one commit, with `ALLOW_KNOWN_ANSWERS=1` (08b's pattern), together with the CSV's missing final newline.
+- **When:** after you have chosen pose A with `hivelab mirror --pose-rad ...`. It does not depend on 9b.
+- **Pre-check (sci-):** awaiting Gemini.
+- **Approved:** not yet.
