@@ -1,28 +1,27 @@
 """Session, fault-drill, signal, latch, and contract tests for ``hivelab.supervisor``."""
 
-import contextlib
 import math
 import signal
-import sqlite3
 import threading
-from collections import deque
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from conftest import ScriptedOperator as _ScriptedOperator
+from conftest import make_sim_env as _make_sim_env
+from conftest import query_all as _query_all
 
 import hivelab.supervisor as supervisor_module
 from hivelab.arm.backend import ArmBackendError, JointState, StopBehaviour
-from hivelab.arm.sim import ManualClock, SimArm
+from hivelab.arm.sim import SimArm
 from hivelab.commands import MoveFault
 from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS, RUNLOG_BYTES_PER_S
 from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.robot.model import gravity_torque_nm
 from hivelab.runlog import RunLog, RunLogError
 from hivelab.safety.gate import SafetyViolation, check_waypoint
-from hivelab.safety.limits import RobotLimits, load_limits
+from hivelab.safety.limits import load_limits
 from hivelab.supervisor import (
     Acknowledge,
     ArmController,
@@ -31,7 +30,6 @@ from hivelab.supervisor import (
     End,
     MoveTo,
     Operator,
-    Request,
     SessionError,
     SessionState,
     TorqueOff,
@@ -42,63 +40,6 @@ _POSE_A = np.array([0.4, 0.25, 0.25, 0.1, -0.1, 0.2], dtype=float)
 # Seeded path park -> B -> C where C -> park fails check_waypoint (08b step 5).
 _POSE_B = np.array([-0.9116, 0.1046, 1.2194, -0.968, -1.3135, 0.2132], dtype=float)
 _POSE_C = np.array([-1.9075, 0.5066, 2.6991, -0.044, -0.9937, 0.5336], dtype=float)
-
-
-class _ScriptedOperator:
-    """Deterministic Operator driving scripted requests and recording alerts."""
-
-    def __init__(self, script: list[tuple[Callable[[], bool], Request]] | None = None) -> None:
-        self._steps: deque[tuple[Callable[[], bool], object]] = deque(script or [])
-        self.alerts: list[str] = []
-
-    def poll(self) -> object | None:
-        if self._steps and self._steps[0][0]():
-            _, request = self._steps.popleft()
-            return request
-        return None
-
-    def alert(self, message: str) -> None:
-        self.alerts.append(message)
-
-
-def _query_all(db_path: Path, sql: str) -> list[tuple]:
-    """Read SQLite rows from a separate connection."""
-    with contextlib.closing(sqlite3.connect(db_path)) as con:
-        return con.execute(sql).fetchall()
-
-
-def _make_sim_env(
-    tmp_path: Path,
-    *,
-    q_init: np.ndarray | None = None,
-    time_constant_s: float = 0.05,
-    limits: RobotLimits | None = None,
-    on_wait: Callable[[int, float], None] | None = None,
-    max_waits: int = 10_000,
-) -> tuple[SimArm, ManualClock, RobotLimits, RunLog, Callable[[float], None]]:
-    """Build SimArm (half-period offset clock), RunLog (still clock), and wait_until."""
-    lim = load_limits() if limits is None else limits
-    clock = ManualClock(0.0)
-    arm = SimArm(q_rad=q_init, clock=clock, time_constant_s=time_constant_s)
-    # Start the drill clock half a frame period off the grid (step 07 re-review, MINOR 3).
-    clock.advance(0.5 * CONTROL_PERIOD_S)
-    run_log = RunLog(tmp_path, backend="sim", limits=lim, clock=lambda: 0.0)
-    wait_count = 0
-
-    def wait_until(target_s: float) -> None:
-        nonlocal wait_count
-        wait_count += 1
-        if wait_count > max_waits:
-            raise AssertionError(
-                f"scripted drill stalled after {max_waits} waits at t={clock():.3f}s"
-            )
-        delta = target_s - clock()
-        if delta > 0.0:
-            clock.advance(delta)
-        if on_wait is not None:
-            on_wait(wait_count, clock())
-
-    return arm, clock, lim, run_log, wait_until
 
 
 # --- 1. Full session flow & D2 state transitions ------------------------------
