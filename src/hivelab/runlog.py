@@ -588,9 +588,10 @@ class RunLog:
         if oldest_s is not None:
             lag_s = self._clock() - oldest_s
             lag_max_s = self._limits.runlog_writer_lag_max_s
-            if lag_s > lag_max_s:
+            # Written so that a NaN lag (a NaN clock) fails closed too (08a MINOR 2).
+            if not lag_s <= lag_max_s:
                 raise RunLogError(
-                    f"the oldest uncommitted row was queued {lag_s!r} s ago, above "
+                    f"the oldest uncommitted row was queued {lag_s!r} s ago, not within "
                     f"runlog_writer_lag_max_s {lag_max_s!r}"
                 )
 

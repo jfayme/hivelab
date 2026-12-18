@@ -16,8 +16,9 @@ Nothing is sent before steps 1-4 pass. Each cycle judges, in this order: a fresh
 flag, and the waypoint again (``check_waypoint``). It sends only if all pass. A failing
 cycle raises one ``MoveFault`` listing every reason, with the most severe class (D6):
 ``REFUSED`` before anything is sent; otherwise ``BACKSTOP``, then ``STOP_AND_ALERT``, then
-``SAFE_PARK``, the order of ``check_state``. After a send, the motors are first stopped
-with ``limits.fault_stop_behaviour`` (hold: the last commanded target and feed-forward).
+``SAFE_PARK``, the order of ``check_state``. Once a send has been tried, even one that
+raised, the motors are first stopped with ``limits.fault_stop_behaviour`` (hold: the last
+commanded target and feed-forward).
 What happens next, torque off after ``BACKSTOP`` included, is the session's (Inc 8b).
 
 Every reading, command and decision goes into the run log. Units are SI: rad, rad/s,
@@ -98,8 +99,8 @@ class MoveFault(SafetyViolation):
         history from before the move would judge the next frames against the pose the
         arm has left.
     q_held_rad : np.ndarray
-        The last target sent, which the motors hold; ``q_held_rad`` as passed to
-        ``move_joints`` if nothing was sent. Shape (6,), in rad, read-only.
+        The last target the backend accepted, which the motors hold; ``q_held_rad`` as
+        passed to ``move_joints`` if no send succeeded. Shape (6,), in rad, read-only.
     """
 
     def __init__(
@@ -144,7 +145,10 @@ class _Move:
         self.history = history
         # The target the motors follow: the held one until the first send (D5).
         self.q_commanded = q_held
-        self.sent = 0
+        self.sent = 0  # commands the backend accepted
+        # Set before the first command_position call: a send that raises may still have
+        # reached some motors, so from then on a fault holds the arm (08a sci-review MINOR 1).
+        self.send_attempted = False
         # When the last waypoint was sent: the settle time and its timeout count from it,
         # not from the hold commands that follow (D4.6).
         self.last_waypoint_time_s = math.nan
@@ -237,7 +241,8 @@ class _Move:
                 self.tracking_since_s[k] = self.read_time_s
             lasted_s = self.read_time_s - float(self.tracking_since_s[k])
             # Inclusive, as every bound of the gate: lasting exactly the grace time is a fault.
-            if lasted_s >= grace_s:
+            # Written so that NaN would also be a fault, as everywhere in the gate.
+            if not lasted_s < grace_s:
                 reason = (
                     f"{JOINT_NAMES[k]} tracking error {_text(error_rad[k])} rad has been above "
                     f"tracking_joint_error_max_rad {_text(limit_rad)} for {_text(lasted_s)} s, "
@@ -279,6 +284,7 @@ class _Move:
         """
         tau_ff_nm = gravity_torque_nm(q_rad)
         send_time_s = self.clock()
+        self.send_attempted = True
         try:
             self.arm.command_position(q_rad, dq_rad_s, tau_ff_nm)
         except ArmBackendError as error:
@@ -291,7 +297,7 @@ class _Move:
         return send_time_s
 
     def fail(self, faults: list[_Fault]) -> NoReturn:
-        """Stop the motors if anything was sent, log the fault, and raise one MoveFault (D6)."""
+        """Stop the motors if a send was tried, log the fault, and raise one MoveFault (D6)."""
         # The most severe class present (D6).
         classes = {fault_class for fault_class, _ in faults}
         for fault_class in _CLASS_ORDER:
@@ -304,8 +310,11 @@ class _Move:
             q_held_rad=self.q_commanded,
         )
         # Layer 1 comes first, so nothing, not even the log, stands between the fault and
-        # the hold. If nothing was sent, the motors still hold what the session gave them.
-        if self.sent > 0:
+        # the hold. If no send was tried, the motors still hold what the session gave
+        # them. A first send that raised counts as tried: on a real bus it may have
+        # reached some motors before failing (Inc 11), and a dead bus must reach the
+        # caller as the hold's ArmBackendError, as it does after any later send.
+        if self.send_attempted:
             behaviour = self.limits.fault_stop_behaviour
             send_time_s = self.clock()
             try:
