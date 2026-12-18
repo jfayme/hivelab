@@ -27,8 +27,10 @@ Errors (D7):
 - ``SafetyViolation``: one per call, listing every reason, with the most severe class:
   ``BACKSTOP`` (125 °C), then ``STOP_AND_ALERT`` (a stale or corrupt age, a sequence
   going backwards, a new frame not later than the last good one, too many bad frames in
-  a row, fault flags), then ``SAFE_PARK`` (90 °C). No history is returned, so the caller
-  keeps its own and a fault that persists raises again on the next call.
+  a row, fault flags), then ``SAFE_PARK`` (90 °C). The caller keeps its own history, so
+  a fault that persists raises again on the next call. From ``check_state`` it is a
+  ``FeedbackFault``, which also carries each reason's class and the next history, for a
+  hold that has already alerted you (08b sci-review MAJOR).
 - ``ValueError`` or ``TypeError``: the call itself is malformed, a bug in the caller.
 
 Warnings (a single bad frame, 75 °C, 90 °C while parking) are returned, one line each.
@@ -176,15 +178,44 @@ def _judge_levels(
     return faults, warnings
 
 
-def _raise_if_faults(faults: list[_Fault]) -> None:
-    """Raise one SafetyViolation listing every fault, with the most severe class (D7)."""
-    if not faults:
-        return
+def _most_severe(faults: list[_Fault]) -> FaultClass:
+    """Return the most severe class among the faults (D7)."""
     classes = {fault_class for fault_class, _ in faults}
-    reasons = [reason for _, reason in faults]
     for fault_class in SEVERITY_ORDER:
         if fault_class in classes:
-            raise SafetyViolation(reasons, fault_class)
+            return fault_class
+    raise ValueError(f"no feedback fault class in {faults!r}")
+
+
+class FeedbackFault(SafetyViolation):
+    """A reading broke a feedback check (``check_state``).
+
+    Attributes
+    ----------
+    reasons : tuple of str
+        One line per broken check.
+    fault_class : FaultClass
+        The most severe class among them (D7).
+    faults : tuple of (FaultClass, str)
+        Each reason with its own class, in the order of ``reasons``.
+    history : FeedbackHistory
+        The next history as if the reading had passed: good frames taken in, bad ones
+        counted. Only a hold that has already alerted you uses it, to keep judging the
+        frames that follow against the latest good ones (08b sci-review MAJOR); a frozen
+        history would make a slowly drifting joint's every frame bad, and hide its
+        temperature. Every other caller keeps its own history, as before.
+    """
+
+    def __init__(self, faults: list[_Fault], *, history: FeedbackHistory) -> None:
+        super().__init__([reason for _, reason in faults], _most_severe(faults))
+        self.faults = tuple(faults)
+        self.history = history
+
+
+def _raise_if_faults(faults: list[_Fault]) -> None:
+    """Raise one SafetyViolation listing every fault, with the most severe class (D7)."""
+    if faults:
+        raise SafetyViolation([reason for _, reason in faults], _most_severe(faults))
 
 
 def _check_limits(limits: RobotLimits) -> None:
@@ -232,9 +263,10 @@ def check_state(
 
     Raises
     ------
-    SafetyViolation
-        Listing every reason, with the most severe class (D7). No history is returned:
-        keep the one passed in.
+    FeedbackFault
+        A ``SafetyViolation`` listing every reason, with the most severe class (D7).
+        Keep the history you passed in; the one the error carries is for a hold that has
+        already alerted you (see ``FeedbackFault``).
     TypeError
         If ``state``, ``history``, ``limits`` or ``parking`` has the wrong type.
     """
@@ -345,16 +377,20 @@ def check_state(
                 )
             continue
 
-        last_good_q[k] = q
-        last_good_time[k] = frame_time
-        bad_in_a_row[k] = 0
+        # Without a valid age the frame time is unknown, so the frame cannot become the
+        # last good one. The age is then a fault above and this call raises anyway; only
+        # the history a FeedbackFault carries to an alerted hold depends on it. The
+        # frame's temperature is judged below either way.
+        if frame_time_known:
+            last_good_q[k] = q
+            last_good_time[k] = frame_time
+            bad_in_a_row[k] = 0
         level_faults, level_warnings = _judge_levels(
             joint, temp_c, fault_flags, limits, parking=parking
         )
         faults += level_faults
         warnings += level_warnings
 
-    _raise_if_faults(faults)
     next_history = FeedbackHistory(
         last_good_q_rad=last_good_q,
         last_good_frame_time_s=last_good_time,
@@ -362,6 +398,8 @@ def check_state(
         bad_in_a_row=bad_in_a_row,
         bad_total=bad_total,
     )
+    if faults:
+        raise FeedbackFault(faults, history=next_history)
     return next_history, tuple(warnings)
 
 

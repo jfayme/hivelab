@@ -56,7 +56,12 @@ def checked_real(name: str, value: object, *, positive: bool = False) -> float:
 
 
 def checked_joint_array(
-    name: str, values: object, *, integer: bool = False, finite: bool = False
+    name: str,
+    values: object,
+    *,
+    integer: bool = False,
+    finite: bool = False,
+    path: bool = False,
 ) -> np.ndarray:
     """Return a copy of one value per joint, float64 (int64 if ``integer``); raise if malformed.
 
@@ -75,6 +80,8 @@ def checked_joint_array(
         Require integer values and return int64, as for sequence numbers.
     finite : bool
         Refuse NaN and inf with a ``ValueError``.
+    path : bool
+        Require shape (N, 6) instead of (6,): one row per waypoint, N >= 0.
 
     Raises
     ------
@@ -82,7 +89,7 @@ def checked_joint_array(
         For bool, text, object or complex values, floats when ``integer`` is set, or
         a dtype that cannot be cast safely (uint64 to int64, long double to float64).
     ValueError
-        For any shape but (6,), or with ``finite``, for NaN or inf.
+        For any shape but (6,) (with ``path``, (N, 6)), or with ``finite``, for NaN or inf.
     """
     array = np.asarray(values)
 
@@ -95,7 +102,10 @@ def checked_joint_array(
         raise TypeError(f"{name} must hold integers, got dtype {array.dtype}")
     if not integer and not (is_integer or is_float):
         raise TypeError(f"{name} must hold real numbers, got dtype {array.dtype}")
-    if array.shape != (N_JOINTS,):
+    # A path may be empty, (0, 6), but never (0, 5) or (0,): its rows must still be joints.
+    if path and (array.ndim != 2 or array.shape[1] != N_JOINTS):
+        raise ValueError(f"{name} must have shape (N, {N_JOINTS}), got {array.shape}")
+    if not path and array.shape != (N_JOINTS,):
         raise ValueError(f"{name} must have shape ({N_JOINTS},), got {array.shape}")
 
     # astype always copies, so the caller's array and the result stay independent.

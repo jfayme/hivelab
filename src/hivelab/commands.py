@@ -6,7 +6,8 @@ Sub-plan 08a, Part B (D4-D6). A move goes from the target the motors hold to a g
 2. Refuse a goal that breaks a limit (``check_target``).
 3. Plan from the held target (``min_jerk_trajectory``), never from the measured pose:
    the first command would otherwise jump the motors' target by the gap between the two.
-4. Refuse the move if any waypoint breaks a limit (``check_waypoint``).
+4. Refuse the move if any waypoint breaks a limit (``check_path``: ``check_waypoint``'s
+   checks on every waypoint).
 5. Stream one waypoint per 50 Hz cycle.
 6. Keep sending the goal until every joint reads within ``settle_joint_error_max_rad``,
    or raise at ``settle_timeout_s``.
@@ -40,8 +41,14 @@ from hivelab.constants import CONTROL_PERIOD_S, JOINT_NAMES, N_JOINTS
 from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.robot.model import gravity_torque_nm
 from hivelab.runlog import RunLog, RunLogError
-from hivelab.safety.feedback import SEVERITY_ORDER, FeedbackHistory, check_state
-from hivelab.safety.gate import SafetyViolation, check_target, check_waypoint, float_text
+from hivelab.safety.feedback import SEVERITY_ORDER, FeedbackFault, FeedbackHistory, check_state
+from hivelab.safety.gate import (
+    SafetyViolation,
+    check_path,
+    check_target,
+    check_waypoint,
+    float_text,
+)
 from hivelab.safety.limits import RobotLimits
 
 _Fault = tuple[FaultClass, str]
@@ -162,8 +169,10 @@ class _Move:
         # NaN while it is within it (D5; pre-check note 1: one timer per joint).
         self.tracking_since_s = np.full(N_JOINTS, math.nan)
         # A hold after you have been alerted (hold_joints, 08b D3): only BACKSTOP and a
-        # backend that cannot be read still raise.
+        # backend that cannot be read still raise. The faults of the latest cycle that
+        # it did not raise are kept for the session (08b sci-review MAJOR, MINOR 1).
         self.alerted = False
+        self.suppressed: list[_Fault] = []
 
     def wait_for_cycle(self, i: int) -> None:
         """Wait for cycle i's start, t0 + i * CONTROL_PERIOD_S, and count it if late."""
@@ -199,9 +208,17 @@ class _Move:
                 history, warnings = check_state(
                     state, self.history, self.limits, parking=self.parking
                 )
-            except SafetyViolation as violation:
-                # No new history: tracking is not judged on this reading (pre-check note 3).
-                faults += [(violation.fault_class, reason) for reason in violation.reasons]
+            except FeedbackFault as violation:
+                # Each reason keeps its own class, so the session can tell a 90 degC
+                # reading from the stale motor that came with it.
+                faults += violation.faults
+                # An alerted hold keeps following the frames: with the old history, a
+                # joint drifting 0.005 rad per cycle would after 5 cycles read as a bad
+                # frame on every cycle, and a bad frame's 125 degC is never judged (08b
+                # sci-review MAJOR). Tracking is not judged on this reading either way
+                # (pre-check note 3).
+                if self.alerted:
+                    self.history = violation.history
             else:
                 self.history = history
                 self.run_log.log_warnings(state.read_time_s, warnings)
@@ -230,11 +247,16 @@ class _Move:
             settled, settle_fault = self._settle_check()
             if settle_fault is not None:
                 faults.append(settle_fault)
-        # In an alerted hold you have already been told; the hold keeps watching for the
-        # temperature backstop. A backend that cannot be read is never ignored: the arm
-        # could not be watched at all (08b pre-check note 1).
-        if self.alerted and not read_failed:
-            faults = [fault for fault in faults if fault[0] is FaultClass.BACKSTOP]
+        # In an alerted hold you have already been told, so a cycle raises only for the
+        # temperature backstop, then with every reason. The other faults are kept for the
+        # session, which alerts you about new ones (a motor at 90 degC, the run log). A
+        # backend that cannot be read is never held back: the arm could not be watched at
+        # all (08b pre-check note 1).
+        self.suppressed = []
+        has_backstop = any(fault_class is FaultClass.BACKSTOP for fault_class, _ in faults)
+        if self.alerted and not read_failed and not has_backstop:
+            self.suppressed = faults
+            faults = []
         if faults:
             self.fail(faults)
         return settled
@@ -465,20 +487,21 @@ def move_joints(
         move.fail([(FaultClass.REFUSED, f"goal: {reason}") for reason in refusal.reasons])
 
     # Steps 3-4: plan from the held target, then check every waypoint before sending any.
-    # The same q_held array starts the plan and the first check (step 6 note).
+    # The same q_held array starts the plan and the first check (step 6 note). check_path
+    # gives check_waypoint's reasons for the first refused waypoint, in one model pass per
+    # waypoint: nothing is sent meanwhile (08b follow-up, your decision D2).
     q_plan, dq_plan = min_jerk_trajectory(q_held, q_goal, limits)
     n = len(q_plan)
     at_rest = np.zeros(N_JOINTS)
+    try:
+        check_path(q_held, at_rest, q_plan, dq_plan, CONTROL_PERIOD_S, limits)
+    except SafetyViolation as refusal:
+        move.fail([(FaultClass.REFUSED, reason) for reason in refusal.reasons])
+    # Each cycle re-checks its own waypoint, the step from the one before.
     waypoints: list[_Waypoint] = []
     for i in range(n):
         q_prev, dq_prev = (q_held, at_rest) if i == 0 else (q_plan[i - 1], dq_plan[i - 1])
         waypoints.append((q_prev, dq_prev, q_plan[i], dq_plan[i]))
-    for i, waypoint in enumerate(waypoints):
-        try:
-            check_waypoint(*waypoint, CONTROL_PERIOD_S, limits)
-        except SafetyViolation as refusal:
-            reasons = [f"waypoint {i + 1} of {n}: {reason}" for reason in refusal.reasons]
-            move.fail([(FaultClass.REFUSED, reason) for reason in reasons])
 
     if n == 0:
         residual_rad = move.history.last_good_q_rad - q_goal
@@ -525,6 +548,7 @@ def hold_joints(
     stop_requested: Callable[[], bool],
     until: Callable[[FeedbackHistory], bool],
     alerted: bool = False,
+    note_suppressed: Callable[[list[tuple[FaultClass, str]]], None] | None = None,
 ) -> FeedbackHistory:
     """Hold ``q_held_rad`` at 50 Hz, judging every reading, until ``until`` returns True.
 
@@ -535,10 +559,12 @@ def hold_joints(
     ``until(history)`` with the latest history. The session handles your requests and
     the hold watchdog inside ``until``, so the schedule and the tracking timers run on.
 
-    With ``alerted``, you have already been alerted: a cycle's faults other than
-    ``BACKSTOP`` are not raised, and the hold keeps sending and watching the temperature.
-    A ``read_state`` that fails is still raised, since the arm could not be watched.
-    Every reading is logged either way.
+    With ``alerted``, you have already been alerted: a cycle raises only if one of its
+    faults is ``BACKSTOP``, and the hold keeps sending and watching the temperature. The
+    history keeps following the frames through the faults it does not raise, so a joint
+    that drifts or a motor that stays hot is still judged (08b sci-review MAJOR). Those
+    faults go to ``note_suppressed`` after the send. A ``read_state`` that fails is
+    still raised, since the arm could not be watched. Every reading is logged either way.
 
     Parameters
     ----------
@@ -562,6 +588,10 @@ def hold_joints(
         Called with the latest history after each cycle's send; True ends the hold.
     alerted : bool, default False
         True if you have already been alerted (see above).
+    note_suppressed : callable, optional
+        With ``alerted``: called after a cycle's send with the faults that cycle did not
+        raise, as (class, reason) pairs, when there are any. The session alerts you
+        about those that are new (08b sci-review MAJOR and MINOR 1).
 
     Returns
     -------
@@ -592,6 +622,8 @@ def hold_joints(
         },
         {"alerted": alerted},
     )
+    if note_suppressed is not None and not callable(note_suppressed):
+        raise TypeError(f"note_suppressed must be callable or None, got {note_suppressed!r}")
 
     # A hold is a settle phase that never ends by itself: the held target is both the
     # goal and the target the motors follow.
@@ -606,6 +638,8 @@ def hold_joints(
         hold.wait_for_cycle(cycle)
         hold.judge(None, "the hold")
         hold.send(q_held, at_rest)
+        if hold.suppressed and note_suppressed is not None:
+            note_suppressed(hold.suppressed)
         if until(hold.history):
             return hold.history
         cycle += 1

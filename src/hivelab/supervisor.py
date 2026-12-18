@@ -9,7 +9,9 @@ The four states (Gate 1 decision H1):
 - MOVING: ``move_joints`` is running.
 - HOLDING: the held target is sent and every reading judged at 50 Hz (``hold_joints``),
   also while the session waits for you, so a hold is never left unwatched (D1). An alert
-  may be pending: then ``MoveTo`` waits for your ``Acknowledge`` (D4).
+  may be pending: then ``MoveTo`` waits for your ``Acknowledge`` (D4), only 125 °C stops
+  the hold, and you are alerted once more if a motor reaches 90 °C or the run log fails.
+  A ``MoveTo`` whose goal breaks a limit is refused inside the hold.
 - LATCHED: torque off after a safe park or a backstop; only ``ClearLatch`` leaves it.
 
 After a fault (D4): ``REFUSED``, the session alerts and keeps holding; ``STOP_AND_ALERT``,
@@ -222,6 +224,10 @@ class ArmController:
         # The hold watchdog (D8): when the hold started, and the alerts it has given.
         self._hold_since_s = math.nan
         self._hold_alerts = 0
+        # In an alerted hold: whether you have been told of a motor at 90 degC, and of a
+        # failed run log (08b sci-review MAJOR and MINOR 1); each is told once per hold.
+        self._hot_alerted = False
+        self._log_alerted = False
         # A request accepted inside a hold, acted on once hold_joints has returned.
         self._accepted: Request | None = None
 
@@ -297,15 +303,21 @@ class ArmController:
         # Your R5 formula: the floor, plus the log's growth over the planned run. Rounded
         # up, because the free space is a whole number of bytes (pre-check note 5).
         floor_gb = self._limits.runlog_disk_free_min_gb
-        needed = math.ceil(floor_gb * _BYTES_PER_GB + RUNLOG_BYTES_PER_S * self._planned_duration_s)
-        folder = self._run_log.path.parent
-        free = shutil.disk_usage(folder).free
-        text = (
-            f"{free} bytes free on the disk of {folder}, {needed} needed: "
+        needed_bytes = floor_gb * _BYTES_PER_GB + RUNLOG_BYTES_PER_S * self._planned_duration_s
+        formula = (
             f"runlog_disk_free_min_gb {float_text(floor_gb)} x 1e9 + RUNLOG_BYTES_PER_S "
             f"{float_text(RUNLOG_BYTES_PER_S)} x planned_duration_s "
             f"{float_text(self._planned_duration_s)}"
         )
+        # A finite but huge planned duration (1e308 s) overflows the product to inf, and
+        # math.ceil(inf) would raise OverflowError instead of this refusal (sci-review
+        # MINOR 2).
+        if not math.isfinite(needed_bytes):
+            raise SessionError(f"too little free disk for the run log: {formula} is not finite")
+        needed = math.ceil(needed_bytes)
+        folder = self._run_log.path.parent
+        free = shutil.disk_usage(folder).free
+        text = f"{free} bytes free on the disk of {folder}, {needed} needed: {formula}"
         if not free >= needed:
             raise SessionError(f"too little free disk for the run log: {text}")
         return text
@@ -449,6 +461,7 @@ class ArmController:
                 stop_requested=self._stop_requested,
                 until=self._hold_cycle,
                 alerted=alerted,
+                note_suppressed=self._note_suppressed,
             )
         except MoveFault as fault:
             # An alerted hold raises only BACKSTOP, or a backend it could not read or
@@ -495,6 +508,41 @@ class ArmController:
             return False
         self._accepted = request
         return True
+
+    def _note_suppressed(self, faults: list[tuple[FaultClass, str]]) -> None:
+        """Alert once per alerted hold if a motor reaches 90 degC, or the run log fails.
+
+        An alerted hold raises only BACKSTOP; these two are news for you if they appear
+        after the alert (08b sci-review MAJOR, MINOR 1). The hold goes on either way, and
+        its 125 degC backstop keeps watching.
+        """
+        hot = [reason for fault_class, reason in faults if fault_class is FaultClass.SAFE_PARK]
+        if hot and not self._hot_alerted:
+            self._hot_alerted = True
+            lines = "\n".join(f"- {reason}" for reason in hot)
+            message = (
+                f"a motor is hot while the arm holds q_rad {self._q_held.tolist()} with an "
+                f"alert pending:\n{lines}\nAcknowledge to let the session park the arm "
+                "once the first fault has cleared, or TorqueOff; at 125 degC the torque "
+                "goes off"
+            )
+            self._log_state(f"HOLDING (alert pending): {message}")
+            self._operator.alert(message)
+        # A failed run log is a STOP_AND_ALERT among the others; asking the log itself
+        # tells it apart without reading the reasons.
+        if not self._log_alerted:
+            try:
+                self._run_log.check_healthy()
+            except RunLogError as error:
+                self._log_alerted = True
+                message = (
+                    f"the run log failed ({error}) while the arm holds q_rad "
+                    f"{self._q_held.tolist()} with an alert pending: what happens now may "
+                    "not be recorded, and no move can start. End if the arm is at the park "
+                    "pose, else TorqueOff; at 125 degC the torque goes off"
+                )
+                self._log_state(f"HOLDING (alert pending): {message}")
+                self._operator.alert(message)
 
     def _watch_hold(self) -> None:
         """Alert each time the hold has lasted another session_hold_alert_s (D8)."""
@@ -587,6 +635,8 @@ class ArmController:
             if park_fault.fault_class is FaultClass.STOP_AND_ALERT:
                 self._stop_flag = False
             self._enter_holding(f"the safe park failed. {park_fault}", alert_pending=True)
+            # A safe park starts from a motor at 90 degC, so this alert already says so.
+            self._hot_alerted = True
             self._operator.alert(
                 f"the safe park failed; the arm holds q_rad {self._q_held.tolist()}. "
                 f"{park_fault}\nAcknowledge to try the park again, or TorqueOff"
@@ -623,7 +673,10 @@ class ArmController:
     # --- Requests and states ------------------------------------------------------------
 
     def _take(self, request: object, history: FeedbackHistory | None) -> bool:
-        """Accept or refuse a request by the D2 table and log it (D10); True if accepted."""
+        """Accept or refuse a request by the D2 table, and a MoveTo by its goal; True if accepted.
+
+        Every request is logged (D10).
+        """
         reason = self._refusal(request, history)
         if isinstance(request, MoveTo):
             name = f"MoveTo q_goal_rad {request.q_goal_rad.tolist()}"
@@ -631,12 +684,30 @@ class ArmController:
             name = type(request).__name__
         else:
             name = repr(request)
-        if reason is None:
-            self._log_request(f"{name}: accepted in {self._state_text()}")
-            return True
-        self._log_request(f"{name}: refused in {self._state_text()}: {reason}")
-        self._operator.alert(f"{name} refused: {reason}")
-        return False
+        if reason is not None:
+            self._log_request(f"{name}: refused in {self._state_text()}: {reason}")
+            self._operator.alert(f"{name} refused: {reason}")
+            return False
+
+        # A MoveTo's goal is checked here, inside the hold, as move_joints would check it:
+        # a refused goal then never ends the hold, so its tracking timers and watchdog run
+        # on (08b follow-up, your decision D3, option a). It is logged and alerted as
+        # move_joints' REFUSED was. A goal that passes but whose path is refused still
+        # leaves the hold (accepted for M1).
+        if isinstance(request, MoveTo):
+            try:
+                check_target(request.q_goal_rad, self._limits)
+            except SafetyViolation as refusal:
+                goal_reasons = [f"goal: {goal_reason}" for goal_reason in refusal.reasons]
+                fault = SafetyViolation(goal_reasons, FaultClass.REFUSED)
+                self._log_request(f"{name}: refused in {self._state_text()}: its goal is refused")
+                self._run_log.log_event(
+                    "fault", self._clock(), str(fault), fault_class=FaultClass.REFUSED
+                )
+                self._operator.alert(f"MoveTo refused, nothing was sent; the arm holds. {fault}")
+                return False
+        self._log_request(f"{name}: accepted in {self._state_text()}")
+        return True
 
     def _refusal(self, request: object, history: FeedbackHistory | None) -> str | None:
         """Return why the request is refused in the current state, or None (D2)."""
@@ -695,10 +766,12 @@ class ArmController:
         return f"{reason}: MoveTo the park pose, or TorqueOff"
 
     def _enter_holding(self, why: str, *, alert_pending: bool = False) -> None:
-        """Go to HOLDING and restart the hold watchdog (D8)."""
+        """Go to HOLDING; restart the hold watchdog (D8) and the alerted hold's notices."""
         self._set_state(SessionState.HOLDING, why, alert_pending=alert_pending)
         self._hold_since_s = self._clock()
         self._hold_alerts = 0
+        self._hot_alerted = False
+        self._log_alerted = False
 
     def _set_state(self, state: SessionState, why: str, *, alert_pending: bool = False) -> None:
         """Change the state and log it, e.g. "HOLDING -> MOVING: ..." (D10).

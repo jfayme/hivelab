@@ -2,8 +2,9 @@
 
 Every motion command passes through ``hivelab.safety`` (AGENTS.md). This module checks
 what the controller is about to command, before any of it is sent: ``check_target`` for
-a pose, ``check_waypoint`` for one step between two commanded (q, dq) pairs. What the
-motors report is judged in ``feedback.py`` (``start_feedback``, ``check_state``).
+a pose, ``check_waypoint`` for one step between two commanded (q, dq) pairs, and
+``check_path`` for every step of a path, with the reasons ``check_waypoint`` gives. What
+the motors report is judged in ``feedback.py`` (``start_feedback``, ``check_state``).
 
 Every limit comes from the ``RobotLimits`` passed in, which ``load_limits`` reads from
 the human's ``robot_limits.csv``; no limit is written here. Each bound is applied
@@ -269,12 +270,14 @@ def path_tool_speeds_m_s(
     Raises
     ------
     ValueError, TypeError
-        As ``tool_speed_m_s``.
+        As ``tool_speed_m_s``; also for a path that is not of shape (N, 6), even an
+        empty one (08b sci-review MINOR 3).
     """
     dt = checked_real("dt_s", dt_s, positive=True)
+    q_path = checked_joint_array("q_path_rad", q_path_rad, path=True)
     previous_m = fk_tcp(q_start_rad)[:3, 3]
     speeds = []
-    for q_next in q_path_rad:
+    for q_next in q_path:
         next_m = fk_tcp(q_next)[:3, 3]
         speeds.append(_chord_speed_m_s(previous_m, next_m, dt))
         previous_m = next_m
@@ -331,6 +334,25 @@ def check_waypoint(
         }
     )
 
+    tool_prev_m = fk_tcp(q_prev)[:3, 3]
+    reasons, _ = _step_reasons(q_prev, dq_prev, q_next, dq_next, dt, limits, tool_prev_m)
+    if reasons:
+        raise SafetyViolation(reasons, FaultClass.REFUSED)
+
+
+def _step_reasons(
+    q_prev: np.ndarray,
+    dq_prev: np.ndarray,
+    q_next: np.ndarray,
+    dq_next: np.ndarray,
+    dt: float,
+    limits: RobotLimits,
+    tool_prev_m: np.ndarray,
+) -> tuple[list[str], np.ndarray]:
+    """List every check one finite step breaks, as ``check_waypoint`` words them.
+
+    Returns q_next's tool point (m) with them, which is the next step's ``tool_prev_m``.
+    """
     reasons, tool_next_m = _target_reasons(q_next, limits)
 
     # Joint-space speed and acceleration, joint by joint.
@@ -357,13 +379,96 @@ def check_waypoint(
                 f"rad/s^2 is above joint_acceleration_max_rad_s2 {float_text(a_max[k])}"
             )
 
-    # Task-space tool speed (chord speed, D4), from q_next's tool point found above.
-    tool_speed = _chord_speed_m_s(fk_tcp(q_prev)[:3, 3], tool_next_m, dt)
+    # Task-space tool speed (chord speed, D4), between the two steps' tool points.
+    tool_speed = _chord_speed_m_s(tool_prev_m, tool_next_m, dt)
     if tool_speed > limits.task_space_tcp_speed_max_m_s:
         reasons.append(
             f"tool speed {float_text(tool_speed)} m/s is above "
             f"task_space_tcp_speed_max_m_s {float_text(limits.task_space_tcp_speed_max_m_s)}"
         )
+    return reasons, tool_next_m
 
-    if reasons:
-        raise SafetyViolation(reasons, FaultClass.REFUSED)
+
+def check_path(
+    q_start_rad: np.ndarray,
+    dq_start_rad_s: np.ndarray,
+    q_path_rad: np.ndarray,
+    dq_path_rad_s: np.ndarray,
+    dt_s: float,
+    limits: RobotLimits,
+) -> None:
+    """Refuse a path at its first step that ``check_waypoint`` would refuse.
+
+    Step i goes from row i - 1 of the path ((q_start, dq_start) for i = 0) to row i. The
+    reasons are exactly those of ``check_waypoint`` for that step, each prefixed with
+    "waypoint i of N: " (i from 1), as ``move_joints`` reports them. The inputs are
+    checked once for the whole path, and each step reuses the tool point of the step
+    before, so a move is checked in one model pass per waypoint (sub-plan 08b
+    follow-up, your decision D2: the check before a move's first send must stay well
+    under ``feedback_age_max_s``).
+
+    Parameters
+    ----------
+    q_start_rad, dq_start_rad_s : np.ndarray
+        Commanded angles (rad) and joint speeds (rad/s) where the path starts, shape (6,).
+    q_path_rad, dq_path_rad_s : np.ndarray
+        The path's commanded angles (rad) and joint speeds (rad/s), shape (N, 6), N >= 0.
+    dt_s : float
+        Time between two waypoints, in s (0.02 at 50 Hz).
+    limits : RobotLimits
+        The limits to check against, from ``load_limits``.
+
+    Raises
+    ------
+    SafetyViolation
+        Fault class ``REFUSED``, listing every broken check of the first refused step;
+        also for NaN or inf, at the first step that holds one.
+    ValueError, TypeError
+        For a wrong shape (the two path arrays must have the same one), bool or
+        non-numeric values, a ``dt_s`` that is not a finite positive number, or
+        ``limits`` that is not a ``RobotLimits``.
+    """
+    if not isinstance(limits, RobotLimits):
+        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
+    q_start = checked_joint_array("q_start_rad", q_start_rad)
+    dq_start = checked_joint_array("dq_start_rad_s", dq_start_rad_s)
+    q_path = checked_joint_array("q_path_rad", q_path_rad, path=True)
+    dq_path = checked_joint_array("dq_path_rad_s", dq_path_rad_s, path=True)
+    if dq_path.shape != q_path.shape:
+        raise ValueError(
+            f"dq_path_rad_s must have the shape of q_path_rad {q_path.shape}, got {dq_path.shape}"
+        )
+    dt = checked_real("dt_s", dt_s, positive=True)
+
+    # Which steps hold a NaN or inf, found once: step i uses rows i - 1 and i (the start
+    # for i = 0). Only those steps pay for the per-step finiteness check.
+    start_finite = bool(np.all(np.isfinite(q_start)) and np.all(np.isfinite(dq_start)))
+    row_finite = np.all(np.isfinite(q_path), axis=1) & np.all(np.isfinite(dq_path), axis=1)
+    n = len(q_path)
+    tool_prev_m = None  # the tool point of the step's start, once known
+    for i in range(n):
+        if i == 0:
+            q_prev, dq_prev, prev_finite = q_start, dq_start, start_finite
+        else:
+            q_prev, dq_prev, prev_finite = q_path[i - 1], dq_path[i - 1], row_finite[i - 1]
+        q_next, dq_next = q_path[i], dq_path[i]
+        try:
+            if not (prev_finite and row_finite[i]):
+                _refuse_non_finite(
+                    {
+                        "q_prev_rad": q_prev,
+                        "dq_prev_rad_s": dq_prev,
+                        "q_next_rad": q_next,
+                        "dq_next_rad_s": dq_next,
+                    }
+                )
+            if tool_prev_m is None:
+                tool_prev_m = fk_tcp(q_prev)[:3, 3]
+            reasons, tool_prev_m = _step_reasons(
+                q_prev, dq_prev, q_next, dq_next, dt, limits, tool_prev_m
+            )
+            if reasons:
+                raise SafetyViolation(reasons, FaultClass.REFUSED)
+        except SafetyViolation as refusal:
+            prefixed = [f"waypoint {i + 1} of {n}: {reason}" for reason in refusal.reasons]
+            raise SafetyViolation(prefixed, FaultClass.REFUSED) from None

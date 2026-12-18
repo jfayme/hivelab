@@ -631,7 +631,9 @@ def test_move_joints_per_cycle_recheck_refusal_becomes_stop_and_alert(
     def fail_on_stream_k(q_prev, dq_prev, q_next, dq_next, dt_s, lim) -> None:
         nonlocal wp_calls
         wp_calls += 1
-        if wp_calls == n_planned + k:
+        # Since the 08b follow-up (D2), check_path does the check before the move, so
+        # the k-th check_waypoint call is waypoint k's per-cycle re-check.
+        if wp_calls == k:
             raise SafetyViolation(["synthetic mid-move breach"], FaultClass.REFUSED)
         check_waypoint(q_prev, dq_prev, q_next, dq_next, dt_s, lim)
 
