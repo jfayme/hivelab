@@ -1,8 +1,10 @@
-"""The ``hivelab`` command: ``hivelab mirror`` (sub-plan 09, D7); Inc 12 adds ``move-joints``.
+"""The ``hivelab`` command: ``mirror`` (sub-plan 09, D7) and ``replay`` (09b, D7).
 
-Usage errors exit with status 2 through argparse. ``hivelab mirror`` returns 0 when the
-duration ends or on Ctrl-C, 1 if the meshes are missing or the arm cannot be read, and 2
-for ``--hardware`` until ``MotorBridgeArm`` exists (Inc 10).
+Inc 12 adds ``move-joints``. Usage errors exit with status 2 through argparse.
+``hivelab mirror`` returns 0 when the duration ends or on Ctrl-C, 1 if the meshes are
+missing or the arm cannot be read, and 2 for ``--hardware`` until ``MotorBridgeArm``
+exists (Inc 10). ``hivelab replay`` returns 0 if the replay reproduces the run, and 1 for
+a mismatch or a run it cannot read or replay.
 """
 
 import argparse
@@ -16,6 +18,15 @@ import numpy as np
 from hivelab.arm.backend import ArmBackendError
 from hivelab.arm.sim import SimArm
 from hivelab.mirror import MeshcatArmView, duration_cycles, preview_pose, run_mirror
+from hivelab.replay import (
+    ReplayError,
+    compare_with_log,
+    read_run,
+    replay_report,
+    replay_run,
+    run_limits,
+)
+from hivelab.runlog import RunLogError
 from hivelab.safety.limits import load_limits
 
 # The meshes are not in git (data/README.md). They are found from this file, three
@@ -52,13 +63,34 @@ def _parser() -> argparse.ArgumentParser:
     limits_group.add_argument("--show-limits", dest="show_limits", action="store_true")
     limits_group.add_argument("--no-limits", dest="show_limits", action="store_false")
     mirror.set_defaults(show_limits=True)
+
+    replay = commands.add_parser(
+        "replay", help="rebuild a run's safety decisions from its log and compare (09b)"
+    )
+    replay.add_argument("run", type=Path, help="the run's folder in data/runs, or its run.sqlite")
     return parser
+
+
+def _replay(run_path: Path) -> int:
+    """Run ``hivelab replay``: 0 if the run is reproduced, 1 for a mismatch or an error (D7)."""
+    try:
+        run = read_run(run_path)
+        result = replay_run(run, run_limits(run))
+        mismatches = compare_with_log(run, result)
+        report = replay_report(run, result, mismatches)
+    except (FileNotFoundError, ReplayError, RunLogError) as error:
+        print(f"hivelab replay: {error}", file=sys.stderr)
+        return 1
+    print(report)
+    return 1 if mismatches else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the ``hivelab`` command; return its exit status."""
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "replay":
+        return _replay(args.run)
 
     # --hardware is refused before anything is loaded, built or opened, and never falls
     # back to the simulated arm (D7, pre-check note 4).

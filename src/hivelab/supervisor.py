@@ -142,7 +142,10 @@ class SessionError(RuntimeError):
 
 
 def _cycles_text(cycles: list[int]) -> str:
-    """Name the run-log cycles of the startup readings, for the replay (D11)."""
+    """Name the run-log cycles of the startup readings, for the replay (D11).
+
+    The wording is read by replay.py (09b).
+    """
     if not cycles:
         return "no startup reading logged"
     return f"startup readings in cycles {cycles[0]}-{cycles[-1]}"
@@ -355,6 +358,7 @@ class ArmController:
         """Switch the motors on once every check of D6 has passed; otherwise stay IDLE."""
         history, cycles_text, reasons = self._startup_checks()
         if history is not None:
+            # The wording of these refusal reasons is read by replay.py (09b).
             # D6.4: the start pose, gravity feed-forward caps included.
             try:
                 check_target(history.last_good_q_rad, self._limits)
@@ -419,6 +423,7 @@ class ArmController:
         try:
             history, warnings = start_feedback(readings, self._limits)
         except SafetyViolation as violation:
+            # This label and the resume-temperature reason below are read by replay.py (09b).
             label = f"startup consensus ({violation.fault_class.value})"
             return None, cycles_text, [f"{label}: {reason}" for reason in violation.reasons]
         self._run_log.log_warnings(readings[-1].read_time_s, warnings)
@@ -438,6 +443,7 @@ class ArmController:
 
     def _refuse(self, what: str, reasons: list[str], cycles_text: str) -> None:
         """Log and alert a refused Enable or ClearLatch, with every reason; nothing is sent."""
+        # This layout is read by replay.py (09b).
         lines = "\n".join(f"- {reason}" for reason in reasons)
         message = f"{what} refused ({cycles_text}):\n{lines}"
         self._run_log.log_event("fault", self._clock(), message, fault_class=FaultClass.REFUSED)
@@ -666,6 +672,7 @@ class ArmController:
 
     def _report_lost_arm(self, detail: str) -> None:
         """Alert that the arm cannot be reached (use the E-stop), then log it as a fault."""
+        # This wording is read by replay.py (09b).
         message = f"the session cannot reach the arm: use the E-stop. {detail}"
         self._operator.alert(message)
         self._run_log.log_event("fault", self._clock(), message)
@@ -777,7 +784,7 @@ class ArmController:
         """Change the state and log it, e.g. "HOLDING -> MOVING: ..." (D10).
 
         An alerted hold is logged as such, "HOLDING (alert pending)", so a replay knows
-        which hold cycles raised only BACKSTOP (D11).
+        which hold cycles raised only BACKSTOP (D11). The wording is read by replay.py (09b).
         """
         old_text = self._state_text()
         self._state = state

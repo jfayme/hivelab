@@ -193,6 +193,8 @@ class _Move:
         ``waypoint`` is re-checked unless None (step 1). With ``settle``, the reading
         must also be settled before ``settle_timeout_s`` from the last waypoint (D4.6).
         """
+        # check_state's faults come first, then the other checks'; the order and the
+        # wording of each reason are read by replay.py (09b), D4.
         faults: list[_Fault] = []
         state_passed = False
         read_failed = False
@@ -278,6 +280,7 @@ class _Move:
             # Inclusive, as every bound of the gate: lasting exactly the grace time is a fault.
             # Written so that NaN would also be a fault, as everywhere in the gate.
             if not lasted_s < grace_s:
+                # This wording is read by replay.py (09b).
                 reason = (
                     f"{JOINT_NAMES[k]} tracking error {float_text(error_rad[k])} rad "
                     f"has been above tracking_joint_error_max_rad {float_text(limit_rad)} "
@@ -303,6 +306,7 @@ class _Move:
         residuals = ", ".join(
             f"{JOINT_NAMES[k]} {float_text(residual_rad[k])} rad" for k in range(N_JOINTS)
         )
+        # This wording is read by replay.py (09b).
         reason = (
             f"not settled {float_text(waited_s)} s after the last waypoint, at or above "
             f"settle_timeout_s {float_text(timeout_s)}: residual {residuals}; "
@@ -360,6 +364,7 @@ class _Move:
                 self.run_log.log_event(
                     "fault", self.read_time_s, str(fault), fault_class=fault_class
                 )
+                # This wording is read by replay.py (09b).
                 failed = f"stop({behaviour.value}) failed: {hold_error}"
                 self.run_log.log_event("fault", self.read_time_s, failed)
                 raise hold_error from fault
@@ -472,7 +477,8 @@ def move_joints(
     move = _Move(
         arm, q_goal, q_held, history, limits, run_log, clock, wait_until, stop_requested, parking
     )
-    # parking is recorded so that a replay judges every reading as the move did (08b D11).
+    # parking is recorded so that a replay judges every reading as the move did (08b D11);
+    # this wording is read by replay.py (09b).
     run_log.log_event(
         "move_start",
         move.read_time_s,

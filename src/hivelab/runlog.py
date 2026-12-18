@@ -2,7 +2,7 @@
 
 Sub-plan 08a, D1-D3, building decisions D11 (Option A) and D12 of sub-plan 05b. A run
 records its inputs, not its decisions: ``check_state`` is pure, so the recorded readings
-and limits rebuild every decision (the replay has its own step, after Inc 9; 08b R5). The file
+and limits rebuild every decision (``hivelab replay``, ``replay.py``, sub-plan 09b). The file
 ``<runs_dir>/<run_id>/run.sqlite`` holds four tables:
 
 - ``run``, one row: the provenance, written before ``RunLog()`` returns (git commit and
@@ -198,6 +198,17 @@ def _versions() -> str:
     return json.dumps(versions, sort_keys=True)
 
 
+def code_version() -> tuple[str, bool]:
+    """Return this code's git commit, and whether a tracked file differs from it.
+
+    The run row records it, and the replay compares it with the run's (sub-plan 09b,
+    D6). Raises RunLogError if git cannot be run.
+    """
+    commit = _git("rev-parse", "HEAD").strip()
+    dirty = _git("status", "--porcelain", "--untracked-files=no").strip() != ""
+    return commit, dirty
+
+
 def _provenance(limits: RobotLimits, backend: str) -> dict[str, object]:
     """Gather the run row's provenance columns (D1); RunLogError if any is missing."""
     limits_bytes = _file_bytes(limits.path)
@@ -209,9 +220,10 @@ def _provenance(limits: RobotLimits, backend: str) -> dict[str, object]:
             f"{limits.path} changed since it was loaded: sha256 {limits_sha256}, "
             f"loaded {limits.sha256}"
         )
+    git_commit, git_dirty = code_version()
     return {
-        "git_commit": _git("rev-parse", "HEAD").strip(),
-        "git_dirty": int(_git("status", "--porcelain", "--untracked-files=no").strip() != ""),
+        "git_commit": git_commit,
+        "git_dirty": int(git_dirty),
         "git_status": _git("status", "--porcelain"),
         "limits_sha256": limits_sha256,
         # The raw text, so it encodes back to exactly the bytes that were hashed.
@@ -242,6 +254,57 @@ class _OpenWarning:
     joint: str | None
     text: str
     cycles: int
+
+
+@dataclasses.dataclass(frozen=True)
+class WarningChange:
+    """A warning that started or ended: one ``warning_start`` or ``warning_end`` event."""
+
+    kind: str  # "warning_start" or "warning_end"
+    joint: str | None
+    text: str  # the first text when it starts, the latest when it ends
+    cycles: int | None  # the cycles it lasted, on warning_end only
+
+
+class WarningEpisodes:
+    """Turn each cycle's warnings into episodes that start and end (D1).
+
+    A warning is keyed by its joint (its first word) and the last limit field its text
+    names, so a motor at 76 °C for an hour is one episode, however its text changes.
+    ``RunLog`` logs the changes; the replay (sub-plan 09b, D4) rebuilds them with this
+    same code, so the two cannot group warnings differently.
+    """
+
+    def __init__(self) -> None:
+        self._open: dict[tuple[str | None, str], _OpenWarning] = {}
+
+    def update(self, warnings: tuple[str, ...]) -> list[WarningChange]:
+        """Take one cycle's warnings; return the episodes that ended, then those that started."""
+        now_on = {_warning_key(text): text for text in warnings}
+        changes = []
+        # A warning that is no longer returned ends, with the cycles it lasted.
+        for key in list(self._open):
+            if key not in now_on:
+                ended = self._open.pop(key)
+                changes.append(WarningChange("warning_end", ended.joint, ended.text, ended.cycles))
+        # One returned again lasts one more cycle; a new one starts.
+        for key, text in now_on.items():
+            if key in self._open:
+                self._open[key].text = text
+                self._open[key].cycles += 1
+            else:
+                self._open[key] = _OpenWarning(joint=key[0], text=text, cycles=1)
+                changes.append(WarningChange("warning_start", key[0], text, None))
+        return changes
+
+    def finish(self) -> list[WarningChange]:
+        """End every open episode, at the end of a run; return the ends."""
+        changes = [
+            WarningChange("warning_end", ended.joint, ended.text, ended.cycles)
+            for ended in self._open.values()
+        ]
+        self._open.clear()
+        return changes
 
 
 @dataclasses.dataclass(frozen=True)
@@ -333,7 +396,7 @@ class RunLog:
         self._clock = clock
         self._commit_period_s = commit_period_s
         self._cycle = 0  # 0 until the first reading
-        self._open_warnings: dict[tuple[str | None, str], _OpenWarning] = {}
+        self._warning_episodes = WarningEpisodes()
         self._last_warnings_time_s = math.nan
         self._closed = False
         # Rows wait on the queue; the clock time each was queued at waits in the same
@@ -465,22 +528,10 @@ class RunLog:
                 raise TypeError(f"each warning must be a str, got {text!r}")
         self._check_open()
 
-        now_on = {_warning_key(text): text for text in warnings}
-        # A warning that is no longer returned ends, with the cycles it lasted.
-        for key in list(self._open_warnings):
-            if key not in now_on:
-                ended = self._open_warnings.pop(key)
-                self._put_event(
-                    read_time_s, "warning_end", ended.text, joint=ended.joint, cycles=ended.cycles
-                )
-        # One returned again lasts one more cycle; a new one starts.
-        for key, text in now_on.items():
-            if key in self._open_warnings:
-                self._open_warnings[key].text = text
-                self._open_warnings[key].cycles += 1
-            else:
-                self._open_warnings[key] = _OpenWarning(joint=key[0], text=text, cycles=1)
-                self._put_event(read_time_s, "warning_start", text, joint=key[0])
+        for change in self._warning_episodes.update(warnings):
+            self._put_event(
+                read_time_s, change.kind, change.text, joint=change.joint, cycles=change.cycles
+            )
         self._last_warnings_time_s = read_time_s
 
     def log_event(
@@ -607,15 +658,14 @@ class RunLog:
         self._check_open()
 
         # The warnings still on end with the run, after the cycles they lasted.
-        for ended in self._open_warnings.values():
+        for change in self._warning_episodes.finish():
             self._put_event(
                 self._last_warnings_time_s,
-                "warning_end",
-                ended.text,
-                joint=ended.joint,
-                cycles=ended.cycles,
+                change.kind,
+                change.text,
+                joint=change.joint,
+                cycles=change.cycles,
             )
-        self._open_warnings.clear()
         self._closed = True
         self._queue.put(_Close(ended_utc=_utc_now().isoformat(), end_reason=end_reason))
         self._writer.join(timeout=_CLOSE_TIMEOUT_S)

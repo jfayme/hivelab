@@ -204,12 +204,18 @@ class FeedbackFault(SafetyViolation):
         frames that follow against the latest good ones (08b sci-review MAJOR); a frozen
         history would make a slowly drifting joint's every frame bad, and hide its
         temperature. Every other caller keeps its own history, as before.
+    warnings : tuple of str
+        The warnings the same reading also had, which a raising call does not return
+        (05b D7a). Only the replay (sub-plan 09b, D3) reads them.
     """
 
-    def __init__(self, faults: list[_Fault], *, history: FeedbackHistory) -> None:
+    def __init__(
+        self, faults: list[_Fault], *, history: FeedbackHistory, warnings: tuple[str, ...]
+    ) -> None:
         super().__init__([reason for _, reason in faults], _most_severe(faults))
         self.faults = tuple(faults)
         self.history = history
+        self.warnings = tuple(warnings)
 
 
 def _raise_if_faults(faults: list[_Fault]) -> None:
@@ -399,7 +405,7 @@ def check_state(
         bad_total=bad_total,
     )
     if faults:
-        raise FeedbackFault(faults, history=next_history)
+        raise FeedbackFault(faults, history=next_history, warnings=tuple(warnings))
     return next_history, tuple(warnings)
 
 

@@ -73,8 +73,9 @@ class Decision:  # one start_feedback or check_state call, as the session made i
 @dataclass(frozen=True)
 class ReplayResult:
     decisions: tuple[Decision, ...]
-    bad_frames: np.ndarray  # (6,) int, counted by every call
-    bad_frames_kept: np.ndarray  # (6,) int, counted by the calls the session kept
+    # As built: distinct frames per joint, by sequence number (progress.md, step 9b).
+    bad_frames: np.ndarray  # (6,) int, every bad frame any call judged
+    bad_frames_kept: np.ndarray  # (6,) int, those counted by a call the session kept
 
 
 def read_run(path: Path) -> RecordedRun: ...  # a run folder or its run.sqlite
@@ -150,7 +151,7 @@ def replay_report(
      3. 90 °C: `SAFE_PARK`, then the parking move, where 90 °C is a warning (context "parking move").
      4. A paused motor (`set_feedback_paused`): `STOP_AND_ALERT`, then the alerted hold, whose faults are held back with `kept` True; then 125 °C, `BACKSTOP` and LATCHED.
      5. An Enable refused by the consensus; a ClearLatch refused while hot, then accepted.
-     6. D7a: the reading of the `FeedbackFault.warnings` test, during a move. The decision in that cycle lists joint 5's warning, and `bad_frames - bad_frames_kept` is `[0, 0, 0, 0, 1, 0]`.
+     6. D7a: the reading of the `FeedbackFault.warnings` test, during a move. The decision in that cycle lists joint 5's warning, and counted joint 5's bad frame with `kept` False. As built (`progress.md`, step 9b), the run's `bad_frames - bad_frames_kept` is `[0, 0, 0, 0, 1, 0]` only if the next call reads a newer frame; the session's next call usually comes at once and re-reads the same frame, which then counts as kept.
    - **Errors:** a run of `move_joints` alone is refused, naming cycle 1; a `move_start` without `parking` is refused.
    - **Command line:** `hivelab replay <run folder>` exits 0 on a session run, 1 for a missing path, and 2 with no argument.
 
