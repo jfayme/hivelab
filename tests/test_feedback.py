@@ -12,7 +12,7 @@ from hivelab.arm.sim import ManualClock, SimArm
 from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS
 from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.robot.model import gravity_torque_nm
-from hivelab.safety.feedback import FeedbackHistory, check_state, start_feedback
+from hivelab.safety.feedback import FeedbackFault, FeedbackHistory, check_state, start_feedback
 from hivelab.safety.gate import SafetyViolation
 from hivelab.safety.limits import RobotLimits, load_limits
 
@@ -1677,3 +1677,56 @@ def test_sim_arm_inject_implausible_between_speed_and_jump_triggers_speed_watch(
     assert clean_warnings == ()
     assert history.bad_in_a_row[4] == 0
     assert history.bad_total[4] == 1
+
+
+def test_check_state_raises_feedback_fault_with_per_reason_classes_and_next_history() -> None:
+    """FeedbackFault keeps per-reason classes, advances good frames, and guards corrupt age."""
+    limits = load_limits()
+    history = _make_history(
+        last_good_q_rad=np.zeros(N_JOINTS),
+        last_good_frame_time_s=np.full(N_JOINTS, 1.0),
+        last_seq=np.full(N_JOINTS, 10),
+    )
+
+    # 1. Joint 1 stale (STOP_AND_ALERT) + joint 4 at 95 C (SAFE_PARK) drifting +0.005 rad.
+    q = np.zeros(N_JOINTS, dtype=float)
+    q[3] = 0.005
+    temps = np.full(N_JOINTS, 30.0, dtype=float)
+    temps[3] = 95.0
+    ages = np.full(N_JOINTS, 0.002, dtype=float)
+    ages[0] = limits.feedback_age_max_s + 0.05
+    seqs = np.full(N_JOINTS, 11, dtype=int)
+    seqs[0] = 10
+    state = _make_state(q_rad=q, temp_c=temps, age_s=ages, seq=seqs, read_time_s=1.02)
+
+    with pytest.raises(FeedbackFault) as exc_info:
+        check_state(state, history, limits)
+    err = exc_info.value
+    assert isinstance(err, SafetyViolation)
+    assert err.fault_class is FaultClass.STOP_AND_ALERT
+    assert [r for _, r in err.faults] == list(err.reasons)
+    assert any(fc is FaultClass.STOP_AND_ALERT and "joint1" in r for fc, r in err.faults)
+    assert any(fc is FaultClass.SAFE_PARK and "joint4" in r for fc, r in err.faults)
+
+    # Carried history took in joint 4's good frame; caller's original history is untouched.
+    assert err.history.last_good_q_rad[3] == pytest.approx(0.005)
+    assert err.history.last_seq[3] == 11
+    assert err.history.last_good_frame_time_s[3] == pytest.approx(1.018)
+    assert history.last_good_q_rad[3] == 0.0
+    assert history.last_seq[3] == 10
+
+    # 2. Corrupt age (NaN, 0.0, -0.01) never poisons last_good_frame_time_s, yet judges 125 C.
+    for corrupt_age in (math.nan, 0.0, -0.01):
+        ages_bad = np.full(N_JOINTS, 0.002, dtype=float)
+        ages_bad[3] = corrupt_age
+        temps_125 = np.full(N_JOINTS, 30.0, dtype=float)
+        temps_125[3] = limits.motor_temperature_final_c
+        st_bad = _make_state(
+            q_rad=q, temp_c=temps_125, age_s=ages_bad, seq=np.full(N_JOINTS, 11), read_time_s=1.02
+        )
+        with pytest.raises(FeedbackFault) as exc_corrupt:
+            check_state(st_bad, history, limits)
+        assert exc_corrupt.value.fault_class is FaultClass.BACKSTOP
+        assert np.all(np.isfinite(exc_corrupt.value.history.last_good_frame_time_s))
+        assert exc_corrupt.value.history.last_good_frame_time_s[3] == pytest.approx(1.0)
+        assert exc_corrupt.value.history.last_good_q_rad[3] == 0.0

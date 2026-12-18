@@ -1359,3 +1359,374 @@ def test_session_rejects_wrong_thread_double_run_and_malformed_inputs(tmp_path: 
             ctrl.run()
     finally:
         run_log.close("bad_inputs_done")
+
+
+# --- 6. Step 8b sci-review follow-up regressions (MAJOR, MINOR 1-2, D3 a) ---
+
+
+class _SessionDriftArm:
+    """Wrap SimArm to add a controlled measured-angle offset on one joint."""
+
+    def __init__(self, inner: SimArm, *, joint_idx: int) -> None:
+        self._inner = inner
+        self._joint_idx = joint_idx
+        self.offset_rad = 0.0
+        self.step_rad = 0.0
+
+    def enable(self, tau_ff_nm: np.ndarray) -> None:
+        self._inner.enable(tau_ff_nm)
+
+    def command_position(
+        self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
+    ) -> None:
+        self._inner.command_position(q_rad, dq_rad_s, tau_ff_nm)
+
+    def stop(self, behaviour: StopBehaviour) -> None:
+        self._inner.stop(behaviour)
+
+    def read_state(self) -> JointState:
+        raw = self._inner.read_state()
+        self.offset_rad += self.step_rad
+        q = raw.q_rad.copy()
+        q[self._joint_idx] += self.offset_rad
+        return JointState(
+            q_rad=q,
+            torque_nm=raw.torque_nm,
+            temp_c=raw.temp_c,
+            age_s=raw.age_s,
+            seq=raw.seq,
+            fault_flags=raw.fault_flags,
+            read_time_s=raw.read_time_s,
+        )
+
+
+def test_session_alerted_hold_hot_alert_once_drift_backstop_and_runlog_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alerted hold alerts once for 90 C and RunLogError, tracks drift, and latches at 125 C."""
+    # Case 1: Non-thermal alerted hold (stale J2) -> J4 hits 95 C & drifts 0.005 rad/cycle
+    # past jump_max -> "a motor is hot" alerts ONCE -> 125 C cuts torque and latches.
+    d1 = tmp_path / "non_thermal_hot_drift"
+    d1.mkdir()
+    ctrl1: ArmController | None = None
+    phase1 = "init"
+    heated_at_s = 0.0
+
+    def on_wait1(waits: int, now_s: float) -> None:
+        nonlocal phase1, heated_at_s
+        if (
+            phase1 == "init"
+            and ctrl1 is not None
+            and ctrl1.state is SessionState.HOLDING
+            and sum(1 for e in sim1.command_log if e.kind == "command") >= 2
+        ):
+            sim1.set_feedback_paused(2, True)
+            phase1 = "stale"
+        elif phase1 == "stale" and any("Acknowledge, then MoveTo" in a for a in op1.alerts):
+            sim1.set_temperature_c(4, 95.0)
+            drift1.step_rad = 0.005
+            heated_at_s = now_s
+            phase1 = "drifting_hot"
+        elif phase1 == "drifting_hot" and now_s >= heated_at_s + 0.6:
+            sim1.set_temperature_c(4, lim1.motor_temperature_final_c)
+            phase1 = "backstop"
+
+    op1 = _ScriptedOperator(
+        [
+            (lambda: ctrl1 is not None and ctrl1.state is SessionState.IDLE, Enable()),
+            (lambda: ctrl1 is not None and ctrl1.state is SessionState.LATCHED, End()),
+        ]
+    )
+    sim1, clk1, lim1, log1, wait1 = _make_sim_env(d1, on_wait=on_wait1)
+    drift1 = _SessionDriftArm(sim1, joint_idx=3)
+    ctrl1 = ArmController(
+        drift1,
+        limits=lim1,
+        run_log=log1,
+        clock=clk1,
+        wait_until=wait1,
+        operator=op1,
+        planned_duration_s=60.0,
+    )
+    try:
+        assert ctrl1.run() is SessionState.LATCHED
+    finally:
+        log1.close("non_thermal_hot_drift")
+
+    assert drift1.offset_rad > lim1.feedback_jump_max_rad
+    assert sum(1 for a in op1.alerts if "a motor is hot" in a) == 1
+    assert sim1.is_enabled is False
+    assert sim1.command_log[-1].behaviour is StopBehaviour.TORQUE_OFF
+
+    # Case 2 (MINOR 1): RunLogError during an alerted hold alerts ONCE while 125 C still latches.
+    d2 = tmp_path / "alerted_runlog_fail"
+    d2.mkdir()
+    ctrl2: ArmController | None = None
+    phase2 = "init"
+    log_failed_at_s = 0.0
+
+    def on_wait2(waits: int, now_s: float) -> None:
+        nonlocal phase2, log_failed_at_s
+        if (
+            phase2 == "init"
+            and ctrl2 is not None
+            and ctrl2.state is SessionState.HOLDING
+            and sum(1 for e in sim2.command_log if e.kind == "command") >= 2
+        ):
+            signal.raise_signal(signal.SIGINT)
+            phase2 = "signaled"
+        elif phase2 == "signaled" and any("stop requested" in a for a in op2.alerts):
+            monkeypatch.setattr(
+                log2, "check_healthy", lambda: (_ for _ in ()).throw(RunLogError("disk full"))
+            )
+            log_failed_at_s = now_s
+            phase2 = "log_broken"
+        elif phase2 == "log_broken" and now_s >= log_failed_at_s + 0.5:
+            sim2.set_temperature_c(4, lim2.motor_temperature_final_c)
+            phase2 = "backstop"
+
+    op2 = _ScriptedOperator(
+        [
+            (lambda: ctrl2 is not None and ctrl2.state is SessionState.IDLE, Enable()),
+            (lambda: ctrl2 is not None and ctrl2.state is SessionState.LATCHED, End()),
+        ]
+    )
+    sim2, clk2, lim2, log2, wait2 = _make_sim_env(d2, on_wait=on_wait2)
+    ctrl2 = ArmController(
+        sim2,
+        limits=lim2,
+        run_log=log2,
+        clock=clk2,
+        wait_until=wait2,
+        operator=op2,
+        planned_duration_s=60.0,
+    )
+    try:
+        assert ctrl2.run() is SessionState.LATCHED
+    finally:
+        log2.close("alerted_runlog_fail")
+
+    assert sum(1 for a in op2.alerts if "the run log failed" in a) == 1
+    assert any("backstop" in a for a in op2.alerts)
+    assert sim2.is_enabled is False
+
+    # Case 3: Thermal alerted hold (blocked safe park) does NOT re-alert "a motor is hot".
+    d3 = tmp_path / "thermal_no_dup_hot"
+    d3.mkdir()
+    ctrl3: ArmController | None = None
+    phase3 = "init"
+    failed_park_at_s = 0.0
+
+    def on_wait3(waits: int, now_s: float) -> None:
+        nonlocal phase3, failed_park_at_s
+        if phase3 == "init" and ctrl3 is not None and ctrl3.state is SessionState.MOVING:
+            phase3 = "to_b"
+        elif (
+            phase3 == "wait_park_fail"
+            and any("the safe park failed" in a for a in op3.alerts)
+            and failed_park_at_s == 0.0
+        ):
+            failed_park_at_s = now_s
+        elif (
+            phase3 == "wait_park_fail"
+            and failed_park_at_s > 0.0
+            and now_s >= failed_park_at_s + 0.4
+        ):
+            sim3.set_temperature_c(4, lim3.motor_temperature_final_c)
+            phase3 = "backstop"
+
+    def at_b() -> bool:
+        nonlocal phase3
+        if (
+            phase3 == "to_b"
+            and ctrl3 is not None
+            and ctrl3.state is SessionState.HOLDING
+            and float(np.max(np.abs(sim3.true_q_rad - _POSE_B))) <= 0.01
+        ):
+            phase3 = "to_c"
+            return True
+        return False
+
+    def trigger_90c_at_c() -> bool:
+        nonlocal phase3
+        if (
+            phase3 == "to_c"
+            and ctrl3 is not None
+            and ctrl3.state is SessionState.HOLDING
+            and float(np.max(np.abs(sim3.true_q_rad - _POSE_C))) <= 0.01
+        ):
+            sim3.set_temperature_c(4, lim3.motor_temperature_park_and_cool_c)
+            phase3 = "wait_park_fail"
+        return ctrl3 is not None and ctrl3.state is SessionState.LATCHED
+
+    op3 = _ScriptedOperator(
+        [
+            (lambda: ctrl3 is not None and ctrl3.state is SessionState.IDLE, Enable()),
+            (
+                lambda: (
+                    phase3 == "init" and ctrl3 is not None and ctrl3.state is SessionState.HOLDING
+                ),
+                MoveTo(_POSE_B),
+            ),
+            (at_b, MoveTo(_POSE_C)),
+            (trigger_90c_at_c, End()),
+        ]
+    )
+    sim3, clk3, lim3, log3, wait3 = _make_sim_env(d3, on_wait=on_wait3)
+    ctrl3 = ArmController(
+        sim3,
+        limits=lim3,
+        run_log=log3,
+        clock=clk3,
+        wait_until=wait3,
+        operator=op3,
+        planned_duration_s=60.0,
+    )
+    try:
+        assert ctrl3.run() is SessionState.LATCHED
+    finally:
+        log3.close("thermal_no_dup_hot")
+
+    assert sum(1 for a in op3.alerts if "a motor is hot" in a) == 0
+
+
+def test_session_disk_check_overflow_raises_session_error_before_read(tmp_path: Path) -> None:
+    """Huge planned_duration_s (1e308) raises SessionError before read_state (MINOR 2)."""
+    arm, clk, limits, run_log, wait_until = _make_sim_env(tmp_path)
+    reads = 0
+    real_read = arm.read_state
+
+    def counting_read() -> JointState:
+        nonlocal reads
+        reads += 1
+        return real_read()
+
+    arm.read_state = counting_read  # type: ignore[method-assign]
+    ctrl = ArmController(
+        arm,
+        limits=limits,
+        run_log=run_log,
+        clock=clk,
+        wait_until=wait_until,
+        operator=_ScriptedOperator(),
+        planned_duration_s=1e308,
+    )
+    try:
+        with pytest.raises(SessionError, match="not finite"):
+            ctrl.run()
+    finally:
+        run_log.close("disk_overflow")
+    assert reads == 0
+
+
+def test_session_refused_goal_stays_inside_hold_preserving_tracking_and_watchdog(
+    tmp_path: Path,
+) -> None:
+    """Repeated out-of-range MoveTo stays in hold: tracking & watchdog keep ticking (D3 a)."""
+    q_bad = np.array([0.0, 3.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
+
+    # Part 1: Spam q_bad every 2nd cycle while joint 2 drifts steadily past tracking limit.
+    # Tracking fault MUST still fire and zero move_start / MOVING events are logged.
+    d1 = tmp_path / "refused_goal_tracking"
+    d1.mkdir()
+    ctrl1: ArmController | None = None
+    sim1, clk1, lim1, log1, wait1 = _make_sim_env(d1)
+    drift1 = _SessionDriftArm(sim1, joint_idx=1)
+
+    class _SpamTrackingOp(_ScriptedOperator):
+        def __init__(self) -> None:
+            super().__init__()
+            self.polls = 0
+            self.enabled = False
+            self.torqued_off = False
+
+        def poll(self) -> object | None:
+            assert ctrl1 is not None
+            if not self.enabled and ctrl1.state is SessionState.IDLE:
+                self.enabled = True
+                return Enable()
+            if self.torqued_off and ctrl1.state is SessionState.IDLE:
+                return End()
+            if any("tracking_joint_error_max_rad" in a for a in self.alerts):
+                self.torqued_off = True
+                return TorqueOff()
+            if ctrl1.state is SessionState.HOLDING:
+                # Slow physical drift (< speed_max & jump_max) past tracking_joint_error_max_rad.
+                if drift1.offset_rad < float(lim1.tracking_joint_error_max_rad) + 0.05:
+                    drift1.step_rad = 0.004
+                else:
+                    drift1.step_rad = 0.0
+                self.polls += 1
+                if self.polls % 2 == 0:
+                    return MoveTo(q_bad)
+            return None
+
+    op1 = _SpamTrackingOp()
+    ctrl1 = ArmController(
+        drift1,
+        limits=lim1,
+        run_log=log1,
+        clock=clk1,
+        wait_until=wait1,
+        operator=op1,
+        planned_duration_s=60.0,
+    )
+    try:
+        assert ctrl1.run() is SessionState.IDLE
+    finally:
+        log1.close("refused_goal_tracking")
+
+    assert any("tracking_joint_error_max_rad" in a for a in op1.alerts)
+    assert sum(1 for a in op1.alerts if "MoveTo refused" in a) >= 3
+    assert _query_all(log1.path, "SELECT message FROM events WHERE kind='move_start'") == []
+    states1 = [r[0] for r in _query_all(log1.path, "SELECT message FROM events WHERE kind='state'")]
+    assert not any("MOVING" in s for s in states1)
+    refused_faults = _query_all(
+        log1.path, "SELECT message FROM events WHERE kind='fault' AND fault_class='refused'"
+    )
+    assert len(refused_faults) >= 3
+
+    # Part 2: Spam q_bad every 5 s for 65 s -> 60.0 s watchdog still fires on time.
+    d2 = tmp_path / "refused_goal_watchdog"
+    d2.mkdir()
+    ctrl2: ArmController | None = None
+    sim2, clk2, lim2, log2, wait2 = _make_sim_env(d2)
+
+    class _SpamWatchdogOp(_ScriptedOperator):
+        def __init__(self) -> None:
+            super().__init__()
+            self.enabled = False
+            self.next_spam_s = 5.0
+
+        def poll(self) -> object | None:
+            assert ctrl2 is not None
+            if not self.enabled and ctrl2.state is SessionState.IDLE:
+                self.enabled = True
+                return Enable()
+            if any("holding for " in a for a in self.alerts):
+                return End()
+            if ctrl2.state is SessionState.HOLDING and clk2() >= self.next_spam_s:
+                self.next_spam_s += 5.0
+                return MoveTo(q_bad)
+            return None
+
+    op2 = _SpamWatchdogOp()
+    ctrl2 = ArmController(
+        sim2,
+        limits=lim2,
+        run_log=log2,
+        clock=clk2,
+        wait_until=wait2,
+        operator=op2,
+        planned_duration_s=120.0,
+    )
+    try:
+        assert ctrl2.run() is SessionState.IDLE
+    finally:
+        log2.close("refused_goal_watchdog")
+
+    watchdog_alerts = [a for a in op2.alerts if "holding for " in a]
+    assert len(watchdog_alerts) == 1
+    assert "60.0 s" in watchdog_alerts[0]
+    assert sum(1 for a in op2.alerts if "MoveTo refused" in a) >= 10
+    assert _query_all(log2.path, "SELECT message FROM events WHERE kind='move_start'") == []

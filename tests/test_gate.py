@@ -7,10 +7,12 @@ import numpy as np
 import pytest
 
 from hivelab.arm.backend import FaultClass
-from hivelab.constants import N_JOINTS
+from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS
+from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
 from hivelab.safety.gate import (
     SafetyViolation,
+    check_path,
     check_target,
     check_waypoint,
     path_tool_speeds_m_s,
@@ -487,3 +489,103 @@ def test_path_tool_speeds_m_s_matches_tool_speed_m_s() -> None:
     ]
     assert speeds == expected
     assert path_tool_speeds_m_s(q_start, np.empty((0, N_JOINTS)), 0.02) == []
+
+
+def test_path_tool_speeds_and_check_path_reject_malformed_shapes() -> None:
+    """path_tool_speeds_m_s and check_path require (N, 6) even for empty paths (MINOR 3)."""
+    limits = load_limits()
+    q_start = _zero_q()
+    dq_start = _zero_q()
+    empty_ok = np.empty((0, N_JOINTS), dtype=float)
+
+    check_path(q_start, dq_start, empty_ok, empty_ok, CONTROL_PERIOD_S, limits)
+
+    for bad_path in (np.empty((0, 5)), np.empty((0,)), np.zeros(N_JOINTS), np.empty((0, 6, 1))):
+        with pytest.raises(ValueError):
+            path_tool_speeds_m_s(q_start, bad_path, CONTROL_PERIOD_S)
+        with pytest.raises(ValueError):
+            check_path(q_start, dq_start, bad_path, empty_ok, CONTROL_PERIOD_S, limits)
+        with pytest.raises(ValueError):
+            check_path(q_start, dq_start, empty_ok, bad_path, CONTROL_PERIOD_S, limits)
+
+    # Mismatched q_path vs dq_path lengths, bad limits, and bad dt_s are refused.
+    with pytest.raises(ValueError):
+        check_path(
+            q_start, dq_start, np.zeros((2, N_JOINTS)), np.zeros((3, N_JOINTS)), 0.02, limits
+        )
+    with pytest.raises(TypeError):
+        check_path(q_start, dq_start, empty_ok, empty_ok, 0.02, "not_limits")  # type: ignore[arg-type]
+    for bad_dt in (0.0, -0.02, math.nan, math.inf):
+        with pytest.raises(ValueError):
+            check_path(q_start, dq_start, empty_ok, empty_ok, bad_dt, limits)
+
+
+def test_check_path_matches_per_step_check_waypoint_bit_for_bit() -> None:
+    """check_path agrees identically with per-step check_waypoint across passing and bad paths."""
+    limits = load_limits()
+    q_zero = _zero_q()
+    q_pose_a = np.array([0.4, 0.25, 0.25, 0.1, -0.1, 0.2], dtype=float)
+    q_plan, dq_plan = min_jerk_trajectory(q_zero, q_pose_a, limits)
+
+    # Build a diverse suite: passing path, empty path, mid-path jump (after passing steps so
+    # reused tool_prev_m feeds the tool speed), commanded overspeed, out-of-range target,
+    # non-finite start, and non-finite mid-path row.
+    q_mid_jump = q_plan[:10].copy()
+    dq_mid_jump = dq_plan[:10].copy()
+    q_mid_jump[6] = q_mid_jump[5] + np.array([0.15, 0.15, 0.15, 0.0, 0.0, 0.0])
+
+    q_mid_dq = q_plan[:8].copy()
+    dq_mid_dq = dq_plan[:8].copy()
+    dq_mid_dq[4, 1] = float(limits.joint_velocity_max_rad_s[1]) + 0.2
+
+    q_mid_nan = q_plan[:6].copy()
+    dq_mid_nan = dq_plan[:6].copy()
+    q_mid_nan[3, 2] = math.nan
+
+    q_start_nan = q_zero.copy()
+    q_start_nan[0] = math.inf
+
+    cases = [
+        ("passing_plan", q_zero, q_zero, q_plan, dq_plan),
+        ("empty_path", q_zero, q_zero, np.empty((0, N_JOINTS)), np.empty((0, N_JOINTS))),
+        ("mid_path_jump_tool_speed", q_zero, q_zero, q_mid_jump, dq_mid_jump),
+        ("mid_path_overspeed", q_zero, q_zero, q_mid_dq, dq_mid_dq),
+        ("mid_path_nan", q_zero, q_zero, q_mid_nan, dq_mid_nan),
+        ("non_finite_start", q_start_nan, q_zero, q_plan[:3], dq_plan[:3]),
+        (
+            "non_finite_dq_start",
+            q_zero,
+            np.array([0.0, -math.inf, 0, 0, 0, 0]),
+            q_plan[:3],
+            dq_plan[:3],
+        ),
+    ]
+
+    for label, qs, dqs, qp, dqp in cases:
+        # Reference: step-by-step check_waypoint with move_joints's waypoint prefix.
+        ref_exc: SafetyViolation | None = None
+        n = len(qp)
+        for i in range(n):
+            q_prev = qs if i == 0 else qp[i - 1]
+            dq_prev = dqs if i == 0 else dqp[i - 1]
+            try:
+                check_waypoint(q_prev, dq_prev, qp[i], dqp[i], CONTROL_PERIOD_S, limits)
+            except SafetyViolation as refusal:
+                ref_exc = SafetyViolation(
+                    [f"waypoint {i + 1} of {n}: {r}" for r in refusal.reasons], refusal.fault_class
+                )
+                break
+
+        got_exc: SafetyViolation | None = None
+        try:
+            check_path(qs, dqs, qp, dqp, CONTROL_PERIOD_S, limits)
+        except SafetyViolation as refusal:
+            got_exc = refusal
+
+        if ref_exc is None:
+            assert got_exc is None, f"{label}: expected pass, got {got_exc}"
+        else:
+            assert got_exc is not None, f"{label}: expected refusal {ref_exc}, got pass"
+            assert got_exc.fault_class is ref_exc.fault_class
+            assert got_exc.reasons == ref_exc.reasons
+            assert str(got_exc) == str(ref_exc)

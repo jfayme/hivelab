@@ -495,3 +495,29 @@ def test_checked_real_and_checked_joint_array_finite() -> None:
     for bad in (math.nan, math.inf, -math.inf):
         with pytest.raises(ValueError):
             checked_joint_array("q", [0.0, bad, 0.0, 0.0, 0.0, 0.0], finite=True)
+
+
+def test_checked_joint_array_path_validates_n_by_6_shapes() -> None:
+    """path=True accepts (N, 6) for N >= 0 and refuses malformed empty or 1D/3D shapes."""
+    empty = checked_joint_array("q_path", np.empty((0, N_JOINTS)), path=True)
+    assert empty.shape == (0, N_JOINTS)
+    assert empty.dtype == np.float64
+    assert empty.flags.writeable
+
+    path = checked_joint_array("q_path", [[0, 1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6]], path=True)
+    assert path.shape == (2, N_JOINTS)
+    assert path.dtype == np.float64
+
+    for bad_shape in (np.empty((0, 5)), np.empty((0,)), np.zeros(N_JOINTS), np.empty((0, 6, 1))):
+        with pytest.raises(ValueError, match=r"\(N, 6\)"):
+            checked_joint_array("q_path", bad_shape, path=True)
+
+    with pytest.raises(TypeError):
+        checked_joint_array("q_path", np.zeros((2, N_JOINTS), dtype=bool), path=True)
+    with pytest.raises(ValueError):
+        checked_joint_array(
+            "q_path",
+            [[0.0] * N_JOINTS, [math.nan, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            path=True,
+            finite=True,
+        )

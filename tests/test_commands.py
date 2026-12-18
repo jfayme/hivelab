@@ -1316,3 +1316,150 @@ def test_hold_joints_validates_arguments_and_move_start_names_parking(tmp_path: 
         msgs = _query_all(log_p.path, "SELECT message FROM events WHERE kind='move_start'")
         assert len(msgs) == 1
         assert f"parking {parking_flag}" in msgs[0][0]
+
+
+class _DriftingArm:
+    """Wrap SimArm and add a controlled per-reading drift offset to one joint (test 6b)."""
+
+    def __init__(self, inner: SimArm, *, joint_idx: int, step_rad: float) -> None:
+        self._inner = inner
+        self._joint_idx = joint_idx
+        self._step_rad = step_rad
+        self.offset_rad = 0.0
+        self.drift_enabled = False
+        self.recorded_states: list[JointState] = []
+
+    def enable(self, tau_ff_nm: np.ndarray) -> None:
+        self._inner.enable(tau_ff_nm)
+
+    def command_position(
+        self, q_rad: np.ndarray, dq_rad_s: np.ndarray, tau_ff_nm: np.ndarray
+    ) -> None:
+        self._inner.command_position(q_rad, dq_rad_s, tau_ff_nm)
+
+    def stop(self, behaviour) -> None:
+        self._inner.stop(behaviour)
+
+    def read_state(self) -> JointState:
+        raw = self._inner.read_state()
+        if self.drift_enabled:
+            self.offset_rad += self._step_rad
+        q = raw.q_rad.copy()
+        q[self._joint_idx] += self.offset_rad
+        state = JointState(
+            q_rad=q,
+            torque_nm=raw.torque_nm,
+            temp_c=raw.temp_c,
+            age_s=raw.age_s,
+            seq=raw.seq,
+            fault_flags=raw.fault_flags,
+            read_time_s=raw.read_time_s,
+        )
+        self.recorded_states.append(state)
+        return state
+
+
+def test_hold_joints_alerted_tracks_slow_drift_through_95c_and_backstops_at_125c(
+    tmp_path: Path,
+) -> None:
+    """Alerted hold follows slow drift past jump_max so 125 C backstop still fires (test 6b)."""
+    # Part A: Joint 4 at 95 C drifting 0.005 rad/cycle (> 0.025 rad after 6 cycles) with
+    # joint 1 stale; at cycle 20 joint 4 hits 125 C and BACKSTOP MUST fire with all reasons.
+    d1 = tmp_path / "drift_backstop"
+    d1.mkdir()
+    sim1, clk1, h1, lim1, log1 = _make_setup(d1)
+    arm1 = _DriftingArm(sim1, joint_idx=3, step_rad=0.005)
+    sim1.set_temperature_c(4, 95.0)
+    sim1.set_feedback_paused(1, True)
+    # Advance past feedback_age_max_s so joint 1 is stale from cycle 0, and 95 C has arrived.
+    clk1.advance(lim1.feedback_age_max_s + 2.0 * CONTROL_PERIOD_S)
+    arm1.drift_enabled = True
+
+    suppressed_batches: list[list[tuple[FaultClass, str]]] = []
+    cycles = 0
+
+    def until_25(h: FeedbackHistory) -> bool:
+        nonlocal cycles
+        cycles += 1
+        if cycles == 18:
+            sim1.set_temperature_c(4, lim1.motor_temperature_final_c)
+        return cycles >= 40
+
+    try:
+        with pytest.raises(MoveFault) as exc_backstop:
+            hold_joints(
+                arm1,
+                q_held_rad=np.zeros(N_JOINTS),
+                history=h1,
+                limits=lim1,
+                run_log=log1,
+                clock=clk1,
+                wait_until=_wait_until(clk1),
+                stop_requested=lambda: False,
+                until=until_25,
+                alerted=True,
+                note_suppressed=lambda fs: suppressed_batches.append(list(fs)),
+            )
+    finally:
+        log1.close("drift_backstop")
+
+    assert exc_backstop.value.fault_class is FaultClass.BACKSTOP
+    assert arm1.offset_rad > lim1.feedback_jump_max_rad
+    assert any("motor_temperature_final_c" in r for r in exc_backstop.value.reasons)
+    assert any("joint1" in r and "stale" in r for r in exc_backstop.value.reasons)
+    # Suppressed batches before 125 C carried both STOP_AND_ALERT and SAFE_PARK separately.
+    assert len(suppressed_batches) >= 15
+    assert any(fc is FaultClass.SAFE_PARK for fc, _ in suppressed_batches[0])
+    assert any(fc is FaultClass.STOP_AND_ALERT for fc, _ in suppressed_batches[0])
+
+    # Part B (negative control): replaying the exact same recorded readings with a frozen
+    # history (pre-fix behavior) NEVER raises BACKSTOP because drift > jump_max blinds it.
+    frozen_saw_backstop = False
+    for st in arm1.recorded_states:
+        try:
+            check_state(st, h1, lim1)
+        except SafetyViolation as err:
+            if err.fault_class is FaultClass.BACKSTOP:
+                frozen_saw_backstop = True
+    assert frozen_saw_backstop is False
+
+    # Part C: outside an alerted hold, MoveFault.history is still the pre-fault history.
+    d2 = tmp_path / "non_alerted_history"
+    d2.mkdir()
+    sim2, clk2, h2, lim2, log2 = _make_setup(d2)
+    sim2.set_temperature_c(4, 95.0)
+    clk2.advance(2.0 * CONTROL_PERIOD_S)
+    try:
+        with pytest.raises(MoveFault) as exc_plain:
+            hold_joints(
+                sim2,
+                q_held_rad=np.zeros(N_JOINTS),
+                history=h2,
+                limits=lim2,
+                run_log=log2,
+                clock=clk2,
+                wait_until=_wait_until(clk2),
+                stop_requested=lambda: False,
+                until=lambda _: False,
+                alerted=False,
+            )
+        # Part D: malformed note_suppressed raises TypeError before reading.
+        with pytest.raises(TypeError, match="note_suppressed"):
+            hold_joints(
+                sim2,
+                q_held_rad=np.zeros(N_JOINTS),
+                history=h2,
+                limits=lim2,
+                run_log=log2,
+                clock=clk2,
+                wait_until=_wait_until(clk2),
+                stop_requested=lambda: False,
+                until=lambda _: True,
+                note_suppressed="not_callable",  # type: ignore[arg-type]
+            )
+    finally:
+        log2.close("non_alerted_history")
+
+    assert exc_plain.value.fault_class is FaultClass.SAFE_PARK
+    np.testing.assert_array_equal(exc_plain.value.history.last_seq, h2.last_seq)
+    np.testing.assert_array_equal(exc_plain.value.history.last_good_q_rad, h2.last_good_q_rad)
