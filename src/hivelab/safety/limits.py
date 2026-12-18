@@ -4,8 +4,8 @@
 (AGENTS.md). ``load_limits`` checks the file's structure: the header, the exact set of
 rows, units, tolerances and provenance. ``RobotLimits`` checks that the values agree
 with each other. Any problem raises; nothing is clamped, defaulted or skipped. Units
-are in the field names: rad, rad/s, rad/s², m, m/s, N·m, s and °C. Two rows count
-readings (unit ``count``) and are whole numbers.
+are in the field names: rad, rad/s, rad/s², m, m/s, N·m, s, °C and GB (10⁹ bytes). Two
+rows count readings (unit ``count``) and are whole numbers.
 """
 
 import csv
@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from hivelab.arm.backend import StopBehaviour, checked_joint_array
-from hivelab.constants import N_JOINTS, RUNLOG_COMMIT_PERIOD_S
+from hivelab.constants import JOINT_NAMES, N_JOINTS, RUNLOG_COMMIT_PERIOD_S
 
 # With the editable install of environment.yml ("-e ."), this module stays inside the
 # repository, three folders below its root (src/hivelab/safety/).
@@ -66,6 +66,8 @@ _SCALAR_ROWS = {
     ("motor", "temperature_final"): ("motor_temperature_final_c", "degC"),
     ("motor", "temperature_resume"): ("motor_temperature_resume_c", "degC"),
     ("runlog", "writer_lag_max"): ("runlog_writer_lag_max_s", "s"),
+    ("runlog", "disk_free_min"): ("runlog_disk_free_min_gb", "GB"),
+    ("session", "hold_alert"): ("session_hold_alert_s", "s"),
 }
 
 # Rows that count readings (sub-plan 05b, D10): (input, quantity) -> field. They are
@@ -84,7 +86,7 @@ def _numeric_row_table() -> dict[tuple[str, str], tuple[str, int | None, str]]:
     """Map every numeric row's (input, quantity) to its field, joint index and unit."""
     table = {}
     for joint_index in range(N_JOINTS):
-        joint = f"joint{joint_index + 1}"
+        joint = JOINT_NAMES[joint_index]
         for quantity, (field, unit) in _PER_JOINT_ROWS.items():
             table[(joint, quantity)] = (field, joint_index, unit)
         # The park pose is written the other way round: input park_pose, quantity jointN.
@@ -120,6 +122,8 @@ _POSITIVE_FIELDS = (
     "feedback_jump_max_rad",
     "feedback_speed_max_rad_s",
     "runlog_writer_lag_max_s",
+    "runlog_disk_free_min_gb",
+    "session_hold_alert_s",
 )
 
 # The temperature ladder, lowest first; out of order, a stage would be skipped.
@@ -195,6 +199,8 @@ class RobotLimits:
     motor_temperature_final_c: float
     motor_temperature_resume_c: float
     runlog_writer_lag_max_s: float
+    runlog_disk_free_min_gb: float  # free disk the session needs before a run (08b D11)
+    session_hold_alert_s: float  # a hold alerts you each time it lasts this long (08b D8)
     fault_stop_behaviour: StopBehaviour
     # Provenance.
     sha256: str  # hex digest of the file's bytes: the same bytes that were parsed
@@ -249,11 +255,13 @@ class RobotLimits:
             park = self.park_pose_rad[k]
             if not low < high:
                 problems.append(
-                    f"joint{k + 1}: joint_position_min_rad {low} is not below "
+                    f"{JOINT_NAMES[k]}: joint_position_min_rad {low} is not below "
                     f"joint_position_max_rad {high}"
                 )
             if not low <= park <= high:
-                problems.append(f"joint{k + 1}: park_pose_rad {park} is outside [{low}, {high}]")
+                problems.append(
+                    f"{JOINT_NAMES[k]}: park_pose_rad {park} is outside [{low}, {high}]"
+                )
 
         for name in _POSITIVE_FIELDS:
             if not np.all(np.asarray(getattr(self, name)) > 0):
@@ -302,7 +310,7 @@ class RobotLimits:
             cap = self.joint_velocity_max_rad_s[k]
             if not speed_max > cap:
                 problems.append(
-                    f"joint{k + 1}: feedback_speed_max_rad_s {speed_max} is not above "
+                    f"{JOINT_NAMES[k]}: feedback_speed_max_rad_s {speed_max} is not above "
                     f"joint_velocity_max_rad_s {cap}"
                 )
 

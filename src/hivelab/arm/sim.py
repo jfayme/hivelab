@@ -38,8 +38,10 @@ from hivelab.arm.backend import (
     JointState,
     StopBehaviour,
     checked_protocol_array,
+    checked_real,
 )
 from hivelab.constants import (
+    JOINT_NAMES,
     N_JOINTS,
     PROTOCOL_DQ_MAX_RAD_S,
     PROTOCOL_Q_MAX_RAD,
@@ -52,25 +54,6 @@ def _read_only_copy(array: np.ndarray) -> np.ndarray:
     copy = np.array(array, dtype=np.float64, copy=True)
     copy.flags.writeable = False
     return copy
-
-
-def _checked_real(
-    name: str,
-    value: object,
-    *,
-    allow_nan: bool = False,
-    allow_inf: bool = False,
-) -> float:
-    """Return a float after rejecting bool, non-real types, and disallowed non-finites."""
-    # Python treats bool as an int (numbers.Real), so exclude it explicitly.
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(f"{name} must be a real number, got {value!r}")
-    result = float(value)
-    if math.isnan(result) and not allow_nan:
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    if math.isinf(result) and not allow_inf:
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    return result
 
 
 def _checked_joint_index(joint: object) -> int:
@@ -93,7 +76,7 @@ class ManualClock:
     """
 
     def __init__(self, start_s: float = 0.0) -> None:
-        self._now_s = _checked_real("start_s", start_s)
+        self._now_s = checked_real("start_s", start_s)
 
     def __call__(self) -> float:
         """Return the current simulated time, in s."""
@@ -101,7 +84,7 @@ class ManualClock:
 
     def advance(self, dt_s: float) -> None:
         """Advance the clock by ``dt_s`` seconds (must be finite and >= 0)."""
-        step = _checked_real("dt_s", dt_s)
+        step = checked_real("dt_s", dt_s)
         if step < 0.0:
             raise ValueError(f"dt_s must be >= 0, got {dt_s!r}")
         updated = self._now_s + step
@@ -194,18 +177,14 @@ class SimArm:
             if q_rad is None
             else checked_protocol_array("q_rad", q_rad, PROTOCOL_Q_MAX_RAD, "rad")
         )
-        tau_s = _checked_real("time_constant_s", time_constant_s)
-        if tau_s <= 0.0:
-            raise ValueError(f"time_constant_s must be > 0, got {time_constant_s!r}")
-        period_s = _checked_real("frame_period_s", frame_period_s)
-        if period_s <= 0.0:
-            raise ValueError(f"frame_period_s must be > 0, got {frame_period_s!r}")
-        lat_s = _checked_real("latency_s", latency_s)
+        tau_s = checked_real("time_constant_s", time_constant_s, positive=True)
+        period_s = checked_real("frame_period_s", frame_period_s, positive=True)
+        lat_s = checked_real("latency_s", latency_s)
         if lat_s < 0.0:
             raise ValueError(f"latency_s must be >= 0, got {latency_s!r}")
-        init_temp_c = _checked_real("temp_c", temp_c)
+        init_temp_c = checked_real("temp_c", temp_c)
 
-        t0_s = _checked_real("clock()", clock())
+        t0_s = checked_real("clock()", clock())
 
         self._clock = clock
         self._t0_s = t0_s
@@ -241,7 +220,7 @@ class SimArm:
 
     def _read_clock(self) -> float:
         """Read the injected clock and refuse non-finite or backwards timestamps."""
-        now_s = _checked_real("clock()", self._clock())
+        now_s = checked_real("clock()", self._clock())
         if now_s < self._sim_time_s:
             raise RuntimeError(
                 f"clock went backwards: {now_s!r} s is earlier than {self._sim_time_s!r} s"
@@ -391,17 +370,17 @@ class SimArm:
         for idx, frame in enumerate(self._delivered):
             if frame is None:
                 raise ArmBackendError(
-                    f"cannot enable: joint{idx + 1} has not delivered a status frame yet"
+                    f"cannot enable: {JOINT_NAMES[idx]} has not delivered a status frame yet"
                 )
             if not math.isfinite(frame.q_rad):
                 raise ArmBackendError(
-                    f"cannot enable: joint{idx + 1} latest measured angle is non-finite "
+                    f"cannot enable: {JOINT_NAMES[idx]} latest measured angle is non-finite "
                     f"({frame.q_rad!r} rad)"
                 )
             bound = float(PROTOCOL_Q_MAX_RAD[idx])
             if abs(frame.q_rad) > bound:
                 raise ArmBackendError(
-                    f"cannot enable: joint{idx + 1} latest measured angle {frame.q_rad!r} rad "
+                    f"cannot enable: {JOINT_NAMES[idx]} latest measured angle {frame.q_rad!r} rad "
                     f"exceeds protocol bound {bound!r} rad"
                 )
             measured_q[idx] = frame.q_rad
@@ -572,14 +551,17 @@ class SimArm:
     def set_temperature_c(self, joint: int, temp_c: float) -> None:
         """Set the temperature reported by ``joint`` (1..6) on future frames, in °C."""
         idx = _checked_joint_index(joint)
-        temp = _checked_real("temp_c", temp_c)
+        temp = checked_real("temp_c", temp_c)
         self._advance_to_now()
         self._temp_c[idx] = temp
 
     def inject_implausible(self, joint: int, offset_rad: float, count: int = 1) -> None:
         """Add ``offset_rad`` (finite, NaN, or inf) to the next ``count`` frames of ``joint``."""
         idx = _checked_joint_index(joint)
-        offset = _checked_real("offset_rad", offset_rad, allow_nan=True, allow_inf=True)
+        # NaN and inf are allowed here on purpose: they are the faults being injected.
+        if isinstance(offset_rad, bool) or not isinstance(offset_rad, numbers.Real):
+            raise TypeError(f"offset_rad must be a real number, got {offset_rad!r}")
+        offset = float(offset_rad)
         if isinstance(count, bool) or not isinstance(count, numbers.Integral):
             raise TypeError(f"count must be an integer >= 1, got {count!r}")
         n_frames = int(count)

@@ -5,10 +5,14 @@ the URDF ``base_link``, and ``T_a_b`` is the pose of frame b in frame a (4x4, me
 The model computes for any finite joint angles; joint ranges are checked by the
 safety gate, not here. Each function raises ValueError for a wrong shape or a
 non-finite angle, and TypeError for bool or non-numeric angles.
+
+``fk_origins_gravity`` gives the tool pose, the joint origins and g(q) from one
+forward-kinematics pass, for the safety gate, which needs all three for every waypoint.
 """
 
 import functools
 import importlib.resources
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +27,9 @@ URDF_PATH = Path(
 
 # The URDF also models the two gripper fingers as sliding joints; they are locked.
 _FINGER_JOINT_NAMES = ("gripper_joint1", "gripper_joint2")
+
+# One Pinocchio Data per thread, reused by every call (see _model_and_data).
+_per_thread = threading.local()
 
 
 @functools.cache
@@ -61,12 +68,24 @@ def _load_model() -> tuple[pin.Model, int]:
     return model, model.getFrameId(TCP_FRAME)
 
 
-def _checked_q(q_rad: np.ndarray) -> np.ndarray:
-    """Return q_rad as a float array; raise unless it holds six finite real angles."""
-    q = checked_joint_array("q_rad", q_rad)
-    if not np.all(np.isfinite(q)):
-        raise ValueError(f"q_rad must be finite, got {q}")
-    return q
+def _model_and_data() -> tuple[pin.Model, pin.Data, int]:
+    """Return the model, this thread's reusable Data, and the tool frame's id."""
+    model, tcp_frame_id = _load_model()
+    # Creating a Data took longer than the algorithms that fill it (2026-12-18 audit:
+    # 38 times slower over a move's checks), so each thread keeps one. The algorithms
+    # used here recompute from q every field they return, so a reused Data gives the
+    # same numbers as a new one, bit for bit (checked on seeded inputs, 2026-12-18).
+    # One per thread, because two threads filling one Data would mix their results.
+    data = getattr(_per_thread, "data", None)
+    if data is None:
+        data = model.createData()
+        _per_thread.data = data
+    return model, data, tcp_frame_id
+
+
+def _joint_origins(model: pin.Model, data: pin.Data) -> np.ndarray:
+    """Read the joint origins, (6, 3) in m, from a Data after forward kinematics."""
+    return np.array([data.oMi[model.getJointId(name)].translation for name in JOINT_NAMES])
 
 
 def fk_tcp(q_rad: np.ndarray) -> np.ndarray:
@@ -82,9 +101,8 @@ def fk_tcp(q_rad: np.ndarray) -> np.ndarray:
     np.ndarray
         ``T_base_tcp``, shape (4, 4): rotation and translation (m) of the tool frame.
     """
-    q = _checked_q(q_rad)
-    model, tcp_frame_id = _load_model()
-    data = model.createData()
+    q = checked_joint_array("q_rad", q_rad, finite=True)
+    model, data, tcp_frame_id = _model_and_data()
     pin.framesForwardKinematics(model, data, q)
     return np.array(data.oMf[tcp_frame_id].homogeneous)
 
@@ -102,11 +120,10 @@ def joint_origins_m(q_rad: np.ndarray) -> np.ndarray:
     np.ndarray
         Shape (6, 3), in m; row ``k - 1`` is the origin of joint k.
     """
-    q = _checked_q(q_rad)
-    model, _ = _load_model()
-    data = model.createData()
+    q = checked_joint_array("q_rad", q_rad, finite=True)
+    model, data, _ = _model_and_data()
     pin.forwardKinematics(model, data, q)
-    return np.array([data.oMi[model.getJointId(name)].translation for name in JOINT_NAMES])
+    return _joint_origins(model, data)
 
 
 def gravity_torque_nm(q_rad: np.ndarray) -> np.ndarray:
@@ -125,7 +142,37 @@ def gravity_torque_nm(q_rad: np.ndarray) -> np.ndarray:
     np.ndarray
         Shape (6,), in N·m; entry ``k - 1`` is joint k.
     """
-    q = _checked_q(q_rad)
-    model, _ = _load_model()
-    data = model.createData()
+    q = checked_joint_array("q_rad", q_rad, finite=True)
+    model, data, _ = _model_and_data()
     return np.array(pin.computeGeneralizedGravity(model, data, q))
+
+
+def fk_origins_gravity(q_rad: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``fk_tcp``, ``joint_origins_m`` and ``gravity_torque_nm`` at q, in one pass.
+
+    The same numbers as the three functions, from one forward-kinematics pass: the
+    safety gate needs all three for every waypoint.
+
+    Parameters
+    ----------
+    q_rad : np.ndarray
+        Angles of joints 1-6, shape (6,), in rad.
+
+    Returns
+    -------
+    T_base_tcp : np.ndarray
+        Shape (4, 4), as ``fk_tcp``.
+    joint_origins_m : np.ndarray
+        Shape (6, 3), in m, as ``joint_origins_m``.
+    gravity_nm : np.ndarray
+        Shape (6,), in N·m, as ``gravity_torque_nm``.
+    """
+    q = checked_joint_array("q_rad", q_rad, finite=True)
+    model, data, tcp_frame_id = _model_and_data()
+    # framesForwardKinematics runs forward kinematics (the joint origins, data.oMi), then
+    # places the frames (the tool, data.oMf).
+    pin.framesForwardKinematics(model, data, q)
+    T_base_tcp = np.array(data.oMf[tcp_frame_id].homogeneous)
+    origins_m = _joint_origins(model, data)
+    gravity_nm = np.array(pin.computeGeneralizedGravity(model, data, q))
+    return T_base_tcp, origins_m, gravity_nm

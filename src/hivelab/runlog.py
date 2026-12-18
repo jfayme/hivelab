@@ -2,7 +2,7 @@
 
 Sub-plan 08a, D1-D3, building decisions D11 (Option A) and D12 of sub-plan 05b. A run
 records its inputs, not its decisions: ``check_state`` is pure, so the recorded readings
-and limits rebuild every decision (the replay is Inc 8b). The file
+and limits rebuild every decision (the replay has its own step, after Inc 9; 08b R5). The file
 ``<runs_dir>/<run_id>/run.sqlite`` holds four tables:
 
 - ``run``, one row: the provenance, written before ``RunLog()`` returns (git commit and
@@ -13,7 +13,7 @@ and limits rebuild every decision (the replay is Inc 8b). The file
 - ``commands``, one row per call to the arm: ``cycle``, ``send_time_s``, ``kind``, then
   the six values of ``q_rad``, ``dq_rad_s`` and ``tau_ff_nm`` (21 columns).
 - ``events``: a warning when it starts and when it ends (with how many cycles it lasted),
-  each fault, state change, and move start and end.
+  each fault, state change, move start and end, and each request to the session.
 
 SQLite stores a NaN float as NULL. In ``readings``, NULL therefore means NaN (a motor
 that has never reported reads NaN): read it back as NaN. Infinity is stored as itself.
@@ -37,7 +37,6 @@ import hashlib
 import importlib.metadata
 import json
 import math
-import numbers
 import platform
 import queue
 import re
@@ -50,7 +49,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hivelab.arm.backend import FaultClass, JointState, checked_joint_array
+from hivelab.arm.backend import FaultClass, JointState, checked_joint_array, checked_real
 from hivelab.constants import JOINT_NAMES, N_JOINTS, RUNLOG_COMMIT_PERIOD_S
 from hivelab.robot.model import URDF_PATH
 from hivelab.safety.limits import RobotLimits
@@ -61,7 +60,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _GEOMETRY_PATH = _REPO_ROOT / "tests" / "known_answers" / "robot_geometry.csv"
 
 _BACKENDS = ("sim", "motorbridge")
-_EVENT_KINDS = ("fault", "state", "move_start", "move_end")  # warning_* come from log_warnings
+# warning_* come from log_warnings; request is what the operator asked the session (08b D10).
+_EVENT_KINDS = ("fault", "state", "move_start", "move_end", "request")
 
 # The arrays each call to the arm carries (ArmBackend): enable sends only the feed-forward
 # torque, a stop sends none.
@@ -224,15 +224,6 @@ def _provenance(limits: RobotLimits, backend: str) -> dict[str, object]:
     }
 
 
-def _checked_time(name: str, value: float) -> float:
-    """Return a time in s as a float; raise unless it is a finite real number."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise TypeError(f"{name} must be a real number of seconds, got {value!r}")
-    if not math.isfinite(value):
-        raise ValueError(f"{name} must be finite, got {value!r}")
-    return float(value)
-
-
 def _warning_key(text: str) -> tuple[str | None, str]:
     """Key a warning by its joint and the last limit field it names, else its text (D1)."""
     words = re.findall(r"[A-Za-z0-9_]+", text)
@@ -322,7 +313,7 @@ class RunLog:
             raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
         if not callable(clock):
             raise TypeError(f"clock must be callable, got {clock!r}")
-        commit_period_s = _checked_time("commit_period_s", commit_period_s)
+        commit_period_s = checked_real("commit_period_s", commit_period_s)
         if commit_period_s <= 0:
             raise ValueError(f"commit_period_s must be positive, got {commit_period_s!r}")
 
@@ -428,7 +419,7 @@ class RunLog:
         """
         if kind not in _COMMAND_ARRAYS:
             raise ValueError(f"kind must be one of {tuple(_COMMAND_ARRAYS)}, got {kind!r}")
-        send_time_s = _checked_time("send_time_s", send_time_s)
+        send_time_s = checked_real("send_time_s", send_time_s)
         given = {"q_rad": q_rad, "dq_rad_s": dq_rad_s, "tau_ff_nm": tau_ff_nm}
         values = [self._cycle, send_time_s, kind]
         for name in _COMMAND_ARRAY_ORDER:
@@ -439,9 +430,7 @@ class RunLog:
                 continue
             if given[name] is None:
                 raise ValueError(f"kind {kind!r} needs {name}")
-            array = checked_joint_array(name, given[name])
-            if not np.all(np.isfinite(array)):
-                raise ValueError(f"{name} must be finite, got {array}")
+            array = checked_joint_array(name, given[name], finite=True)
             values += array.tolist()
         self._check_open()
         self._put(_INSERT_COMMAND, values)
@@ -468,7 +457,7 @@ class RunLog:
         RunLogError
             If the log is closed.
         """
-        read_time_s = _checked_time("read_time_s", read_time_s)
+        read_time_s = checked_real("read_time_s", read_time_s)
         if not isinstance(warnings, tuple):
             raise TypeError(f"warnings must be a tuple of str, got {type(warnings).__name__}")
         for text in warnings:
@@ -503,11 +492,11 @@ class RunLog:
         joint: str | None = None,
         fault_class: FaultClass | None = None,
     ) -> None:
-        """Log one event in the current cycle: a fault, a state change, a move start or end.
+        """Log one event in the current cycle: a fault, a state, a move, or a request.
 
         Parameters
         ----------
-        kind : {"fault", "state", "move_start", "move_end"}
+        kind : {"fault", "state", "move_start", "move_end", "request"}
             The event.
         read_time_s : float
             Host time of the reading the event belongs to, in s.
@@ -527,7 +516,7 @@ class RunLog:
         """
         if kind not in _EVENT_KINDS:
             raise ValueError(f"kind must be one of {_EVENT_KINDS}, got {kind!r}")
-        read_time_s = _checked_time("read_time_s", read_time_s)
+        read_time_s = checked_real("read_time_s", read_time_s)
         if not isinstance(message, str):
             raise TypeError(f"message must be a str, got {type(message).__name__}")
         if joint is not None and joint not in JOINT_NAMES:

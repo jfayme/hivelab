@@ -40,6 +40,12 @@ CONTROL_PERIOD_S = 0.02
 # D11 Option A, approved 2026-12-17 as R7; sub-plan 08a, D2).
 RUNLOG_COMMIT_PERIOD_S = 1.0
 
+# Growth of the run log while the arm is streaming, in bytes per s: 85 MB per hour (one
+# reading and one command per 50 Hz cycle; SQLite stores each number in 8 bytes). Measured
+# 84.5 MB per hour in notebooks/runlog-format-2026-12-17/README.md (Option A) and used in
+# the free-disk check approved as sub-plan 08a R5 (5 GB + 85 MB per planned hour; 08b D11).
+RUNLOG_BYTES_PER_S = 85e6 / 3600
+
 # First joint (1-based joint number: joint3..joint6, so 0-based index FLOOR_FIRST_JOINT - 1)
 # checked against arm_clearance_joint_z_min_m. Joint 1 turns about the vertical z axis, so
 # the origins of joints 1 and 2 have fixed height on the base (ReBot_Arm_RS.urdf; 2026-12-14

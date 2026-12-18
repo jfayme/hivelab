@@ -16,7 +16,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from hivelab.constants import N_JOINTS
+from hivelab.constants import JOINT_NAMES, N_JOINTS
 
 _FLOAT_FIELDS = ("q_rad", "torque_nm", "temp_c", "age_s")
 _INT_FIELDS = ("seq", "fault_flags")
@@ -32,12 +32,38 @@ class ArmBackendError(Exception):
     """
 
 
-def checked_joint_array(name: str, values: object, *, integer: bool = False) -> np.ndarray:
+def checked_real(name: str, value: object, *, positive: bool = False) -> float:
+    """Return a finite real number as a float (positive if ``positive``); raise if malformed.
+
+    The one input check for scalar quantities in hivelab, as ``checked_joint_array`` is
+    for per-joint arrays.
+
+    Raises
+    ------
+    TypeError
+        For bool (Python counts True as the number 1), text, or any other non-real value.
+    ValueError
+        For NaN or inf, or with ``positive``, for 0 or a negative value.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise TypeError(f"{name} must be a real number, got {value!r}")
+    number = float(value)
+    if positive and not (math.isfinite(number) and number > 0):
+        raise ValueError(f"{name} must be finite and positive, got {value!r}")
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return number
+
+
+def checked_joint_array(
+    name: str, values: object, *, integer: bool = False, finite: bool = False
+) -> np.ndarray:
     """Return a copy of one value per joint, float64 (int64 if ``integer``); raise if malformed.
 
-    The one input check for per-joint arrays in hivelab. Finiteness and read-only are
-    left to the caller, because they differ: NaN marks an unseen motor in a
-    ``JointState``, is a refusal in the safety gate, and a ``ValueError`` elsewhere.
+    The one input check for per-joint arrays in hivelab. Finiteness is checked only on
+    request, because callers differ: NaN marks an unseen motor in a ``JointState``, is a
+    refusal in the safety gate, and a ``ValueError`` elsewhere (``finite``). Read-only is
+    left to the caller.
 
     Parameters
     ----------
@@ -47,6 +73,8 @@ def checked_joint_array(name: str, values: object, *, integer: bool = False) -> 
         Six values, joints 1-6: integers or floats (only integers if ``integer``).
     integer : bool
         Require integer values and return int64, as for sequence numbers.
+    finite : bool
+        Refuse NaN and inf with a ``ValueError``.
 
     Raises
     ------
@@ -54,7 +82,7 @@ def checked_joint_array(name: str, values: object, *, integer: bool = False) -> 
         For bool, text, object or complex values, floats when ``integer`` is set, or
         a dtype that cannot be cast safely (uint64 to int64, long double to float64).
     ValueError
-        For any shape but (6,).
+        For any shape but (6,), or with ``finite``, for NaN or inf.
     """
     array = np.asarray(values)
 
@@ -74,7 +102,10 @@ def checked_joint_array(name: str, values: object, *, integer: bool = False) -> 
     # "safe" casting decides by dtype, not by value: it refuses every uint64 array, even
     # one holding 0-5, because some uint64 values would wrap to negative int64 numbers,
     # and a long double (80-bit on Linux), which float64 would round.
-    return array.astype(np.int64 if integer else np.float64, casting="safe")
+    checked = array.astype(np.int64 if integer else np.float64, casting="safe")
+    if finite and not np.all(np.isfinite(checked)):
+        raise ValueError(f"{name} must be finite, got {checked}")
+    return checked
 
 
 def checked_protocol_array(
@@ -112,16 +143,15 @@ def checked_protocol_array(
     if not np.all(np.isfinite(bounds)) or np.any(bounds <= 0.0):
         raise ValueError(f"protocol_max must hold finite positive values, got {bounds}")
 
-    array = checked_joint_array(name, values)
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must be finite, got {array}")
+    array = checked_joint_array(name, values, finite=True)
 
     for idx in range(N_JOINTS):
         value = float(array[idx])
         bound = float(bounds[idx])
         if abs(value) > bound:
             raise ValueError(
-                f"{name}[joint{idx + 1}] {value!r} {unit} exceeds protocol bound {bound!r} {unit}"
+                f"{name}[{JOINT_NAMES[idx]}] {value!r} {unit} exceeds protocol bound "
+                f"{bound!r} {unit}"
             )
     return array
 
@@ -185,14 +215,8 @@ class JointState:
             object.__setattr__(self, name, copy)
 
         # The host clock is not a motor: a bad time is a backend bug, and it would turn
-        # every frame time read_time_s - age_s[i] into NaN. bool is rejected first,
-        # because Python counts True as the number 1.
-        time_s = self.read_time_s
-        if isinstance(time_s, bool) or not isinstance(time_s, numbers.Real):
-            raise TypeError(f"read_time_s must be a real number, got {time_s!r}")
-        if not math.isfinite(time_s):
-            raise ValueError(f"read_time_s must be finite, got {time_s!r}")
-        object.__setattr__(self, "read_time_s", float(time_s))
+        # every frame time read_time_s - age_s[i] into NaN.
+        object.__setattr__(self, "read_time_s", checked_real("read_time_s", self.read_time_s))
 
 
 class StopBehaviour(Enum):
@@ -224,8 +248,9 @@ class FaultClass(Enum):
     # Tracking error or collision, stale or corrupt feedback, motor fault: hold and alert;
     # never move automatically.
     STOP_AND_ALERT = "stop_and_alert"
-    # 125 °C or a failed safe park: torque off, LATCHED. (The physical E-stop is not a class:
-    # it cuts power outside the software, which then sees stale feedback.)
+    # 125 °C, also during a safe park: torque off, LATCHED. A safe park that is refused or
+    # stopped holds and alerts instead (sub-plan 08b, R3, option b). (The physical E-stop is
+    # not a class: it cuts power outside the software, which then sees stale feedback.)
     BACKSTOP = "backstop"
 
 

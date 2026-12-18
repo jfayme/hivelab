@@ -42,11 +42,11 @@ import numpy as np
 
 from hivelab.arm.backend import FaultClass, JointState, checked_joint_array
 from hivelab.constants import JOINT_NAMES, N_JOINTS
-from hivelab.safety.gate import SafetyViolation, _text
+from hivelab.safety.gate import SafetyViolation, float_text
 from hivelab.safety.limits import RobotLimits
 
 # Fault classes, most severe first (D7): an error carries the first one present.
-_SEVERITY = (FaultClass.BACKSTOP, FaultClass.STOP_AND_ALERT, FaultClass.SAFE_PARK)
+SEVERITY_ORDER = (FaultClass.BACKSTOP, FaultClass.STOP_AND_ALERT, FaultClass.SAFE_PARK)
 
 _HISTORY_FLOAT_FIELDS = ("last_good_q_rad", "last_good_frame_time_s")
 _HISTORY_INT_FIELDS = ("last_seq", "bad_in_a_row", "bad_total")
@@ -96,9 +96,7 @@ class FeedbackHistory:
         """Check every field and store read-only copies of the arrays."""
         # The dataclass is frozen, so the checked copies are stored with object.__setattr__.
         for name in _HISTORY_FLOAT_FIELDS:
-            array = checked_joint_array(name, getattr(self, name))
-            if not np.all(np.isfinite(array)):
-                raise ValueError(f"{name} must be finite, got {array}")
+            array = checked_joint_array(name, getattr(self, name), finite=True)
             array.flags.writeable = False
             object.__setattr__(self, name, array)
         for name in _HISTORY_INT_FIELDS:
@@ -118,11 +116,11 @@ def _age_problem(joint: str, age_s: float, limits: RobotLimits) -> str | None:
     # NaN fails every comparison, so "not age_s > 0" catches NaN as well as 0 and below;
     # the contract never reports an age of 0. inf, a motor that never reported, is stale.
     if not age_s > 0:
-        return f"{joint} feedback age {_text(age_s)} s is not positive (corrupt)"
+        return f"{joint} feedback age {float_text(age_s)} s is not positive (corrupt)"
     if age_s > limits.feedback_age_max_s:
         return (
-            f"{joint} feedback age {_text(age_s)} s is above "
-            f"feedback_age_max_s {_text(limits.feedback_age_max_s)} (stale)"
+            f"{joint} feedback age {float_text(age_s)} s is above "
+            f"feedback_age_max_s {float_text(limits.feedback_age_max_s)} (stale)"
         )
     return None
 
@@ -137,7 +135,7 @@ def _non_finite_values(state: JointState, k: int) -> list[str]:
     problems = []
     for name, (value, unit) in values.items():
         if not math.isfinite(value):
-            problems.append(f"{name} {_text(value)} {unit} is not finite")
+            problems.append(f"{name} {float_text(value)} {unit} is not finite")
     return problems
 
 
@@ -147,22 +145,21 @@ def _judge_levels(
     """Judge the temperature ladder and fault flags of one good frame (D6, D8)."""
     faults: list[_Fault] = []
     warnings: list[str] = []
-    at_or_above = f"{joint} temperature {_text(temp_c)} degC is at or above"
+    at_or_above = f"{joint} temperature {float_text(temp_c)} degC is at or above"
 
     # A good frame has a finite temperature when it is first judged, but a repeated
     # frame is judged again from the new reading: NaN would pass every level silently.
     if not math.isfinite(temp_c):
-        reason = f"{joint} temp_c {_text(temp_c)} degC is not finite"
+        reason = f"{joint} temp_c {float_text(temp_c)} degC is not finite"
         faults.append((FaultClass.STOP_AND_ALERT, reason))
     # A level is reached at its value: 90.0 degC is "at 90 degC" (section 6, H1).
     elif temp_c >= limits.motor_temperature_final_c:
-        reason = (
-            f"{at_or_above} motor_temperature_final_c {_text(limits.motor_temperature_final_c)}"
-        )
+        final_c = limits.motor_temperature_final_c
+        reason = f"{at_or_above} motor_temperature_final_c {float_text(final_c)}"
         faults.append((FaultClass.BACKSTOP, reason))
     elif temp_c >= limits.motor_temperature_park_and_cool_c:
         park_c = limits.motor_temperature_park_and_cool_c
-        reason = f"{at_or_above} motor_temperature_park_and_cool_c {_text(park_c)}"
+        reason = f"{at_or_above} motor_temperature_park_and_cool_c {float_text(park_c)}"
         # The safe-park move runs while a motor is this hot, so there it is a warning.
         if parking:
             warnings.append(f"{reason} (parking)")
@@ -170,7 +167,7 @@ def _judge_levels(
             faults.append((FaultClass.SAFE_PARK, reason))
     elif temp_c >= limits.motor_temperature_warn_c:
         warnings.append(
-            f"{at_or_above} motor_temperature_warn_c {_text(limits.motor_temperature_warn_c)}"
+            f"{at_or_above} motor_temperature_warn_c {float_text(limits.motor_temperature_warn_c)}"
         )
 
     if fault_flags != 0:
@@ -185,7 +182,7 @@ def _raise_if_faults(faults: list[_Fault]) -> None:
         return
     classes = {fault_class for fault_class, _ in faults}
     reasons = [reason for _, reason in faults]
-    for fault_class in _SEVERITY:
+    for fault_class in SEVERITY_ORDER:
         if fault_class in classes:
             raise SafetyViolation(reasons, fault_class)
 
@@ -296,8 +293,8 @@ def check_state(
         good_time = float(last_good_time[k])
         if frame_time_known and not frame_time > good_time:
             reason = (
-                f"{joint} frame {seq} has frame time {_text(frame_time)} s, not later than "
-                f"the last good frame's {_text(good_time)} s"
+                f"{joint} frame {seq} has frame time {float_text(frame_time)} s, not later than "
+                f"the last good frame's {float_text(good_time)} s"
             )
             faults.append((FaultClass.STOP_AND_ALERT, reason))
             continue
@@ -312,9 +309,9 @@ def check_state(
         jump = abs(q - float(last_good_q[k]))
         if math.isfinite(q) and jump > limits.feedback_jump_max_rad:
             problems.append(
-                f"q_rad {_text(q)} rad is {_text(jump)} rad from the last good "
-                f"{_text(last_good_q[k])} rad, above feedback_jump_max_rad "
-                f"{_text(limits.feedback_jump_max_rad)}"
+                f"q_rad {float_text(q)} rad is {float_text(jump)} rad from the last good "
+                f"{float_text(last_good_q[k])} rad, above feedback_jump_max_rad "
+                f"{float_text(limits.feedback_jump_max_rad)}"
             )
         # Measured speed over the true time since the last good frame (05c D2): a skipped
         # or bad frame widens the interval instead of inflating the speed. For example,
@@ -324,9 +321,10 @@ def check_state(
             speed = jump / interval
             if speed > limits.feedback_speed_max_rad_s:
                 problems.append(
-                    f"q_rad {_text(q)} rad moved {_text(jump)} rad in {_text(interval)} s "
-                    f"since the last good frame: {_text(speed)} rad/s, above "
-                    f"feedback_speed_max_rad_s {_text(limits.feedback_speed_max_rad_s)}"
+                    f"q_rad {float_text(q)} rad moved {float_text(jump)} rad "
+                    f"in {float_text(interval)} s "
+                    f"since the last good frame: {float_text(speed)} rad/s, above "
+                    f"feedback_speed_max_rad_s {float_text(limits.feedback_speed_max_rad_s)}"
                 )
 
         if problems:
@@ -478,8 +476,8 @@ def start_feedback(
             jump_max = limits.feedback_jump_max_rad
             if span > jump_max:
                 reason = (
-                    f"{joint} startup angles span {_text(span)} rad, above "
-                    f"feedback_jump_max_rad {_text(jump_max)}"
+                    f"{joint} startup angles span {float_text(span)} rad, above "
+                    f"feedback_jump_max_rad {float_text(jump_max)}"
                 )
                 faults.append((FaultClass.STOP_AND_ALERT, reason))
 

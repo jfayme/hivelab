@@ -17,7 +17,7 @@ import numpy as np
 
 from hivelab.arm.backend import checked_joint_array
 from hivelab.constants import CONTROL_PERIOD_S, N_JOINTS
-from hivelab.safety.gate import tool_speed_m_s
+from hivelab.safety.gate import path_tool_speeds_m_s
 from hivelab.safety.limits import RobotLimits
 
 # Peaks of the minimum-jerk profile, from its polynomial: the speed peak is
@@ -94,10 +94,8 @@ def _waypoints(
 def _peak_tool_speed_m_s(q_start: np.ndarray, q: np.ndarray) -> float:
     """Largest 20 ms tool speed along the waypoints, from q_start, as the gate computes it."""
     peak = 0.0
-    previous = q_start
-    for q_next in q:
-        peak = max(peak, tool_speed_m_s(previous, q_next, CONTROL_PERIOD_S))
-        previous = q_next
+    for speed in path_tool_speeds_m_s(q_start, q, CONTROL_PERIOD_S):
+        peak = max(peak, speed)
     return peak
 
 
@@ -110,9 +108,10 @@ def min_jerk_trajectory(
     q_i = q_start + dq * s(i / N) and dq_i = dq * s'(i / N) / T, with T = N * 0.02 s.
     N is the fewest cycles for which every joint's peak speed (15/8) |dq| / T and peak
     acceleration (10/sqrt(3)) |dq| / T**2 stay within its caps (less 1e-9, D3), and
-    every 20 ms tool speed, measured with the gate's ``tool_speed_m_s`` from q_start
-    on, stays within ``task_space_tcp_speed_max_m_s`` (D2). So every waypoint passes the
-    speed and acceleration checks of ``check_waypoint``, starting from (q_start, 0).
+    every 20 ms tool speed, measured as the gate measures it (``path_tool_speeds_m_s``)
+    from q_start on, stays within ``task_space_tcp_speed_max_m_s`` (D2). So every
+    waypoint passes the speed and acceleration checks of ``check_waypoint``, starting
+    from (q_start, 0).
     Targets and task-space bounds are not checked here (D4).
 
     Parameters
@@ -141,12 +140,9 @@ def min_jerk_trajectory(
     """
     if not isinstance(limits, RobotLimits):
         raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
-    q_start = checked_joint_array("q_start_rad", q_start_rad)
-    q_goal = checked_joint_array("q_goal_rad", q_goal_rad)
     # NaN or inf would make every duration NaN.
-    for name, angles in (("q_start_rad", q_start), ("q_goal_rad", q_goal)):
-        if not np.all(np.isfinite(angles)):
-            raise ValueError(f"{name} must be finite, got {angles}")
+    q_start = checked_joint_array("q_start_rad", q_start_rad, finite=True)
+    q_goal = checked_joint_array("q_goal_rad", q_goal_rad, finite=True)
 
     # No move: no waypoint.
     if np.array_equal(q_start, q_goal):

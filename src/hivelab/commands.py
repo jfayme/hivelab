@@ -21,6 +21,9 @@ raised, the motors are first stopped with ``limits.fault_stop_behaviour`` (hold:
 commanded target and feed-forward).
 What happens next, torque off after ``BACKSTOP`` included, is the session's (Inc 8b).
 
+``hold_joints`` (sub-plan 08b, D3) is the session's hold: the same checks each cycle, and
+the held target sent each cycle, until the session has a request to act on.
+
 Every reading, command and decision goes into the run log. Units are SI: rad, rad/s,
 N·m, s.
 """
@@ -37,8 +40,8 @@ from hivelab.constants import CONTROL_PERIOD_S, JOINT_NAMES, N_JOINTS
 from hivelab.motion.trajectory import min_jerk_trajectory
 from hivelab.robot.model import gravity_torque_nm
 from hivelab.runlog import RunLog, RunLogError
-from hivelab.safety.feedback import _SEVERITY, FeedbackHistory, check_state
-from hivelab.safety.gate import SafetyViolation, _text, check_target, check_waypoint
+from hivelab.safety.feedback import SEVERITY_ORDER, FeedbackHistory, check_state
+from hivelab.safety.gate import SafetyViolation, check_target, check_waypoint, float_text
 from hivelab.safety.limits import RobotLimits
 
 _Fault = tuple[FaultClass, str]
@@ -46,7 +49,7 @@ _Waypoint = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]  # q_prev, dq_
 
 # Before anything is sent only REFUSED is raised, and never together with another class,
 # so its place in this order does not matter; the rest is check_state's order (05b D7).
-_CLASS_ORDER = (*_SEVERITY, FaultClass.REFUSED)
+_CLASS_ORDER = (*SEVERITY_ORDER, FaultClass.REFUSED)
 
 
 @dataclass(frozen=True, eq=False)
@@ -158,6 +161,9 @@ class _Move:
         # Per joint, the reading time at which the tracking error went above its limit;
         # NaN while it is within it (D5; pre-check note 1: one timer per joint).
         self.tracking_since_s = np.full(N_JOINTS, math.nan)
+        # A hold after you have been alerted (hold_joints, 08b D3): only BACKSTOP and a
+        # backend that cannot be read still raise.
+        self.alerted = False
 
     def wait_for_cycle(self, i: int) -> None:
         """Wait for cycle i's start, t0 + i * CONTROL_PERIOD_S, and count it if late."""
@@ -180,9 +186,11 @@ class _Move:
         """
         faults: list[_Fault] = []
         state_passed = False
+        read_failed = False
         try:
             state = self.arm.read_state()
         except ArmBackendError as error:
+            read_failed = True
             faults.append((FaultClass.STOP_AND_ALERT, f"read_state failed: {error}"))
         else:
             self.read_time_s = state.read_time_s
@@ -222,6 +230,11 @@ class _Move:
             settled, settle_fault = self._settle_check()
             if settle_fault is not None:
                 faults.append(settle_fault)
+        # In an alerted hold you have already been told; the hold keeps watching for the
+        # temperature backstop. A backend that cannot be read is never ignored: the arm
+        # could not be watched at all (08b pre-check note 1).
+        if self.alerted and not read_failed:
+            faults = [fault for fault in faults if fault[0] is FaultClass.BACKSTOP]
         if faults:
             self.fail(faults)
         return settled
@@ -244,9 +257,10 @@ class _Move:
             # Written so that NaN would also be a fault, as everywhere in the gate.
             if not lasted_s < grace_s:
                 reason = (
-                    f"{JOINT_NAMES[k]} tracking error {_text(error_rad[k])} rad has been above "
-                    f"tracking_joint_error_max_rad {_text(limit_rad)} for {_text(lasted_s)} s, "
-                    f"at or above tracking_grace_s {_text(grace_s)}"
+                    f"{JOINT_NAMES[k]} tracking error {float_text(error_rad[k])} rad "
+                    f"has been above tracking_joint_error_max_rad {float_text(limit_rad)} "
+                    f"for {float_text(lasted_s)} s, "
+                    f"at or above tracking_grace_s {float_text(grace_s)}"
                 )
                 faults.append((FaultClass.STOP_AND_ALERT, reason))
         return faults
@@ -265,12 +279,12 @@ class _Move:
         if waited_s < timeout_s:
             return False, None
         residuals = ", ".join(
-            f"{JOINT_NAMES[k]} {_text(residual_rad[k])} rad" for k in range(N_JOINTS)
+            f"{JOINT_NAMES[k]} {float_text(residual_rad[k])} rad" for k in range(N_JOINTS)
         )
         reason = (
-            f"not settled {_text(waited_s)} s after the last waypoint, at or above "
-            f"settle_timeout_s {_text(timeout_s)}: residual {residuals}; "
-            f"settle_joint_error_max_rad {_text(tolerance_rad)}"
+            f"not settled {float_text(waited_s)} s after the last waypoint, at or above "
+            f"settle_timeout_s {float_text(timeout_s)}: residual {residuals}; "
+            f"settle_joint_error_max_rad {float_text(tolerance_rad)}"
         )
         bad_joints = [JOINT_NAMES[k] for k in range(N_JOINTS) if not latest_good[k]]
         if bad_joints:
@@ -332,12 +346,29 @@ class _Move:
         raise fault
 
 
-def _checked_angles(name: str, values: np.ndarray) -> np.ndarray:
-    """Return a finite (6,) float64 copy of joint angles; raise if malformed."""
-    angles = checked_joint_array(name, values)
-    if not np.all(np.isfinite(angles)):
-        raise ValueError(f"{name} must be finite, got {angles}")
-    return angles
+def _check_arguments(
+    arm: ArmBackend,
+    history: FeedbackHistory,
+    limits: RobotLimits,
+    run_log: RunLog,
+    functions: dict[str, Callable],
+    flags: dict[str, bool],
+) -> None:
+    """Raise TypeError if an argument shared by move_joints and hold_joints is malformed."""
+    if not isinstance(arm, ArmBackend):
+        raise TypeError(f"arm must be an ArmBackend, got {type(arm).__name__}")
+    if not isinstance(history, FeedbackHistory):
+        raise TypeError(f"history must be a FeedbackHistory, got {type(history).__name__}")
+    if not isinstance(limits, RobotLimits):
+        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
+    if not isinstance(run_log, RunLog):
+        raise TypeError(f"run_log must be a RunLog, got {type(run_log).__name__}")
+    for name, function in functions.items():
+        if not callable(function):
+            raise TypeError(f"{name} must be callable, got {function!r}")
+    for name, flag in flags.items():
+        if not isinstance(flag, bool):
+            raise TypeError(f"{name} must be a bool, got {flag!r}")
 
 
 def move_joints(
@@ -405,33 +436,25 @@ def move_joints(
     """
     # Every argument is checked before the first read: a malformed call is a bug in the
     # caller and must not touch the arm.
-    if not isinstance(arm, ArmBackend):
-        raise TypeError(f"arm must be an ArmBackend, got {type(arm).__name__}")
-    q_goal = _checked_angles("q_goal_rad", q_goal_rad)
-    q_held = _checked_angles("q_held_rad", q_held_rad)
-    if not isinstance(history, FeedbackHistory):
-        raise TypeError(f"history must be a FeedbackHistory, got {type(history).__name__}")
-    if not isinstance(limits, RobotLimits):
-        raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
-    if not isinstance(run_log, RunLog):
-        raise TypeError(f"run_log must be a RunLog, got {type(run_log).__name__}")
-    for name, function in (
-        ("clock", clock),
-        ("wait_until", wait_until),
-        ("stop_requested", stop_requested),
-    ):
-        if not callable(function):
-            raise TypeError(f"{name} must be callable, got {function!r}")
-    if not isinstance(parking, bool):
-        raise TypeError(f"parking must be a bool, got {parking!r}")
+    q_goal = checked_joint_array("q_goal_rad", q_goal_rad, finite=True)
+    q_held = checked_joint_array("q_held_rad", q_held_rad, finite=True)
+    _check_arguments(
+        arm,
+        history,
+        limits,
+        run_log,
+        {"clock": clock, "wait_until": wait_until, "stop_requested": stop_requested},
+        {"parking": parking},
+    )
 
     move = _Move(
         arm, q_goal, q_held, history, limits, run_log, clock, wait_until, stop_requested, parking
     )
+    # parking is recorded so that a replay judges every reading as the move did (08b D11).
     run_log.log_event(
         "move_start",
         move.read_time_s,
-        f"q_goal_rad {q_goal.tolist()} from q_held_rad {q_held.tolist()}",
+        f"q_goal_rad {q_goal.tolist()} from q_held_rad {q_held.tolist()}; parking {parking}",
     )
 
     # Steps 1-2: the arm as it is now, then the goal.
@@ -484,7 +507,105 @@ def move_joints(
     run_log.log_event(
         "move_end",
         move.read_time_s,
-        f"settled {_text(settle_time_s)} s after the last waypoint; {move.sent} commands, "
+        f"settled {float_text(settle_time_s)} s after the last waypoint; {move.sent} commands, "
         f"{move.overruns} overruns; residual_rad {residual_rad.tolist()}",
     )
     return MoveResult(move.history, q_goal, residual_rad, settle_time_s, move.sent, move.overruns)
+
+
+def hold_joints(
+    arm: ArmBackend,
+    *,
+    q_held_rad: np.ndarray,
+    history: FeedbackHistory,
+    limits: RobotLimits,
+    run_log: RunLog,
+    clock: Callable[[], float],
+    wait_until: Callable[[float], None],
+    stop_requested: Callable[[], bool],
+    until: Callable[[FeedbackHistory], bool],
+    alerted: bool = False,
+) -> FeedbackHistory:
+    """Hold ``q_held_rad`` at 50 Hz, judging every reading, until ``until`` returns True.
+
+    Sub-plan 08b, D3: the session's hold. Each cycle runs on a fixed schedule from the
+    hold's start, judges a fresh reading as a settle cycle of ``move_joints`` does
+    (``check_state``, tracking against the held target, the run log, the stop flag),
+    sends ``(q_held, 0, gravity_torque_nm(q_held))`` and logs it, then calls
+    ``until(history)`` with the latest history. The session handles your requests and
+    the hold watchdog inside ``until``, so the schedule and the tracking timers run on.
+
+    With ``alerted``, you have already been alerted: a cycle's faults other than
+    ``BACKSTOP`` are not raised, and the hold keeps sending and watching the temperature.
+    A ``read_state`` that fails is still raised, since the arm could not be watched.
+    Every reading is logged either way.
+
+    Parameters
+    ----------
+    arm : ArmBackend
+        The arm, enabled and holding ``q_held_rad``.
+    q_held_rad : np.ndarray
+        The target to hold, shape (6,), in rad.
+    history : FeedbackHistory
+        The latest history.
+    limits : RobotLimits
+        The limits, from ``load_limits``.
+    run_log : RunLog
+        The run's log.
+    clock : callable
+        Host monotonic time, in s; the same clock as the readings' ``read_time_s``.
+    wait_until : callable
+        Returns at or after the clock time it is given.
+    stop_requested : callable
+        Returns True once a stop is requested.
+    until : callable
+        Called with the latest history after each cycle's send; True ends the hold.
+    alerted : bool, default False
+        True if you have already been alerted (see above).
+
+    Returns
+    -------
+    FeedbackHistory
+        The latest history, when ``until`` returned True.
+
+    Raises
+    ------
+    MoveFault
+        As ``move_joints`` does, after ``stop(fault_stop_behaviour)``.
+    ArmBackendError
+        If the hold after a fault cannot be sent (use the E-stop); its cause is the
+        ``MoveFault``.
+    TypeError, ValueError
+        If an argument is malformed; raised before anything is read.
+    """
+    q_held = checked_joint_array("q_held_rad", q_held_rad, finite=True)
+    _check_arguments(
+        arm,
+        history,
+        limits,
+        run_log,
+        {
+            "clock": clock,
+            "wait_until": wait_until,
+            "stop_requested": stop_requested,
+            "until": until,
+        },
+        {"alerted": alerted},
+    )
+
+    # A hold is a settle phase that never ends by itself: the held target is both the
+    # goal and the target the motors follow.
+    hold = _Move(
+        arm, q_held, q_held, history, limits, run_log, clock, wait_until, stop_requested, False
+    )
+    hold.alerted = alerted
+    at_rest = np.zeros(N_JOINTS)
+    hold.t0_s = clock()
+    cycle = 0
+    while True:
+        hold.wait_for_cycle(cycle)
+        hold.judge(None, "the hold")
+        hold.send(q_held, at_rest)
+        if until(hold.history):
+            return hold.history
+        cycle += 1

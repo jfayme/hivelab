@@ -23,14 +23,13 @@ Two kinds of error, by cause (sub-plan 05a, D5):
 """
 
 import math
-import numbers
 from collections.abc import Iterable
 
 import numpy as np
 
-from hivelab.arm.backend import FaultClass, checked_joint_array
-from hivelab.constants import FLOOR_FIRST_JOINT, N_JOINTS
-from hivelab.robot.model import fk_tcp, gravity_torque_nm, joint_origins_m
+from hivelab.arm.backend import FaultClass, checked_joint_array, checked_real
+from hivelab.constants import FLOOR_FIRST_JOINT, JOINT_NAMES, N_JOINTS
+from hivelab.robot.model import fk_origins_gravity, fk_tcp
 from hivelab.safety.limits import RobotLimits
 
 
@@ -71,19 +70,13 @@ class SafetyViolation(Exception):
         self.fault_class = fault_class
 
 
-def _text(value: float) -> str:
-    """Shortest text that reads back as the same float, so a 1e-9 breach is visible."""
+def float_text(value: float) -> str:
+    """Return the shortest text that reads back as the same float, so a 1e-9 breach shows.
+
+    Every reason of the safety gate, the feedback checks, the moves and the session
+    writes its numbers with it.
+    """
     return repr(float(value))
-
-
-def _checked_dt(dt_s: float) -> float:
-    """Return dt_s as a float; raise unless it is a finite positive number of seconds."""
-    # Python counts True as the number 1, which would silently mean dt = 1 s.
-    if isinstance(dt_s, bool) or not isinstance(dt_s, numbers.Real):
-        raise TypeError(f"dt_s must be a real number, got {dt_s!r}")
-    if not (math.isfinite(dt_s) and dt_s > 0):
-        raise ValueError(f"dt_s must be finite and positive, got {dt_s!r}")
-    return float(dt_s)
 
 
 def _refuse_non_finite(arrays: dict[str, np.ndarray]) -> None:
@@ -99,25 +92,32 @@ def _refuse_non_finite(arrays: dict[str, np.ndarray]) -> None:
         raise SafetyViolation(reasons, FaultClass.REFUSED)
 
 
-def _target_reasons(q: np.ndarray, limits: RobotLimits) -> list[str]:
-    """List every target check that q breaks; q is a finite float array of shape (6,)."""
+def _target_reasons(q: np.ndarray, limits: RobotLimits) -> tuple[list[str], np.ndarray]:
+    """List every target check that q breaks, and return q's tool point (m) with them.
+
+    q is a finite float array of shape (6,). One model pass serves every check, and
+    the tool point serves ``check_waypoint``'s tool speed (2026-12-18 speedup).
+    """
     reasons = []
+    T_base_tcp, origins_m, gravity_nm = fk_origins_gravity(q)
 
     # Joint-space ranges, joint by joint.
     for k in range(N_JOINTS):
-        joint = f"joint{k + 1}"
+        joint = JOINT_NAMES[k]
         low, high = limits.joint_position_min_rad[k], limits.joint_position_max_rad[k]
         if q[k] < low:
             reasons.append(
-                f"{joint} q {_text(q[k])} rad is below joint_position_min_rad {_text(low)}"
+                f"{joint} q {float_text(q[k])} rad is below "
+                f"joint_position_min_rad {float_text(low)}"
             )
         if q[k] > high:
             reasons.append(
-                f"{joint} q {_text(q[k])} rad is above joint_position_max_rad {_text(high)}"
+                f"{joint} q {float_text(q[k])} rad is above "
+                f"joint_position_max_rad {float_text(high)}"
             )
 
     # Task-space box: each coordinate of the tool point between its min and max.
-    tool_xyz_m = fk_tcp(q)[:3, 3]
+    tool_xyz_m = T_base_tcp[:3, 3]
     box_m = {
         "x": (limits.task_space_x_min_m, limits.task_space_x_max_m),
         "y": (limits.task_space_y_min_m, limits.task_space_y_max_m),
@@ -127,11 +127,13 @@ def _target_reasons(q: np.ndarray, limits: RobotLimits) -> list[str]:
         value = tool_xyz_m[i]
         if value < low:
             reasons.append(
-                f"tool {axis} {_text(value)} m is below task_space_{axis}_min_m {_text(low)}"
+                f"tool {axis} {float_text(value)} m is below "
+                f"task_space_{axis}_min_m {float_text(low)}"
             )
         if value > high:
             reasons.append(
-                f"tool {axis} {_text(value)} m is above task_space_{axis}_max_m {_text(high)}"
+                f"tool {axis} {float_text(value)} m is above "
+                f"task_space_{axis}_max_m {float_text(high)}"
             )
 
     # Task-space tool radius from base_link's z axis: outside base keep-out, inside reach.
@@ -139,36 +141,36 @@ def _target_reasons(q: np.ndarray, limits: RobotLimits) -> list[str]:
     keepout_m, reach_m = limits.task_space_base_keepout_radius_m, limits.task_space_reach_max_m
     if radius_m < keepout_m:
         reasons.append(
-            f"tool radius {_text(radius_m)} m is below "
-            f"task_space_base_keepout_radius_m {_text(keepout_m)}"
+            f"tool radius {float_text(radius_m)} m is below "
+            f"task_space_base_keepout_radius_m {float_text(keepout_m)}"
         )
     if radius_m > reach_m:
         reasons.append(
-            f"tool radius {_text(radius_m)} m is above task_space_reach_max_m {_text(reach_m)}"
+            f"tool radius {float_text(radius_m)} m is above "
+            f"task_space_reach_max_m {float_text(reach_m)}"
         )
 
     # Arm-clearance floor: the tool point alone misses poses where the elbow or wrist dips
     # low, for example joint 4 below the floor while the tool is high (sub-plan 05a, §2).
     floor_m = limits.arm_clearance_joint_z_min_m
-    origins_z_m = joint_origins_m(q)[FLOOR_FIRST_JOINT - 1 :, 2]  # row k - 1 is joint k
-    for joint_number, z in enumerate(origins_z_m, start=FLOOR_FIRST_JOINT):
+    for k in range(FLOOR_FIRST_JOINT - 1, N_JOINTS):  # joints 3-6; row k is joint k + 1
+        z = origins_m[k, 2]
         if z < floor_m:
             reasons.append(
-                f"joint{joint_number} origin z {_text(z)} m is below "
-                f"arm_clearance_joint_z_min_m {_text(floor_m)}"
+                f"{JOINT_NAMES[k]} origin z {float_text(z)} m is below "
+                f"arm_clearance_joint_z_min_m {float_text(floor_m)}"
             )
 
     # Joint-space gravity feed-forward at q (ADR-0006: at commanded q, never clamped).
-    gravity_nm = gravity_torque_nm(q)
     for k in range(N_JOINTS):
         cap = limits.joint_gravity_ff_max_nm[k]
         if abs(gravity_nm[k]) > cap:
             reasons.append(
-                f"joint{k + 1} gravity feed-forward {_text(gravity_nm[k])} N*m is beyond "
-                f"joint_gravity_ff_max_nm {_text(cap)} in magnitude"
+                f"{JOINT_NAMES[k]} gravity feed-forward {float_text(gravity_nm[k])} N*m is "
+                f"beyond joint_gravity_ff_max_nm {float_text(cap)} in magnitude"
             )
 
-    return reasons
+    return reasons, tool_xyz_m
 
 
 def check_target(q_rad: np.ndarray, limits: RobotLimits) -> None:
@@ -198,18 +200,24 @@ def check_target(q_rad: np.ndarray, limits: RobotLimits) -> None:
         raise TypeError(f"limits must be a RobotLimits, got {type(limits).__name__}")
     q = checked_joint_array("q_rad", q_rad)
     _refuse_non_finite({"q_rad": q})
-    reasons = _target_reasons(q, limits)
+    reasons, _ = _target_reasons(q, limits)
     if reasons:
         raise SafetyViolation(reasons, FaultClass.REFUSED)
+
+
+def _chord_speed_m_s(tool_prev_m: np.ndarray, tool_next_m: np.ndarray, dt: float) -> float:
+    """Return the distance between two tool points over dt, in m/s (D4)."""
+    return float(np.linalg.norm(tool_next_m - tool_prev_m)) / dt
 
 
 def tool_speed_m_s(q_prev_rad: np.ndarray, q_next_rad: np.ndarray, dt_s: float) -> float:
     """Chord speed of the tool point: distance between its positions at two poses over dt.
 
-    Inc 6 times its moves with this same function, so a planned trajectory passes the
-    gate by construction (sub-plan 05a, D4). Inside a 20 ms step the true path speed
-    exceeds the chord speed by a relative kappa**2 * s**2 / 24, for a path of curvature
-    kappa and a step length s: under 0.05% at 0.25 m/s on a 5 cm radius.
+    ``check_waypoint`` and Inc 6's planner (``path_tool_speeds_m_s``) compute the same
+    chord from the same tool points, so a planned trajectory passes the gate by
+    construction (sub-plan 05a, D4). Inside a 20 ms step the true path speed exceeds
+    the chord speed by a relative kappa**2 * s**2 / 24, for a path of curvature kappa
+    and a step length s: under 0.05% at 0.25 m/s on a 5 cm radius.
 
     Parameters
     ----------
@@ -229,9 +237,48 @@ def tool_speed_m_s(q_prev_rad: np.ndarray, q_next_rad: np.ndarray, dt_s: float) 
         For a wrong shape, bool or non-numeric angles, or NaN or inf (as the model
         functions do); for a ``dt_s`` that is not a finite positive number.
     """
-    dt = _checked_dt(dt_s)
-    step_m = fk_tcp(q_next_rad)[:3, 3] - fk_tcp(q_prev_rad)[:3, 3]
-    return float(np.linalg.norm(step_m)) / dt
+    dt = checked_real("dt_s", dt_s, positive=True)
+    tool_next_m = fk_tcp(q_next_rad)[:3, 3]
+    tool_prev_m = fk_tcp(q_prev_rad)[:3, 3]
+    return _chord_speed_m_s(tool_prev_m, tool_next_m, dt)
+
+
+def path_tool_speeds_m_s(
+    q_start_rad: np.ndarray, q_path_rad: np.ndarray, dt_s: float
+) -> list[float]:
+    """Tool speed of each step of a path, exactly as ``check_waypoint`` computes it.
+
+    Step i goes from row i - 1 of ``q_path_rad`` (``q_start_rad`` for i = 0) to row i.
+    Each pose's tool point is computed once, so N waypoints cost N + 1 model passes
+    instead of 2N (2026-12-18 speedup).
+
+    Parameters
+    ----------
+    q_start_rad : np.ndarray
+        Angles where the path starts, shape (6,), in rad.
+    q_path_rad : np.ndarray
+        The path's waypoints, shape (N, 6), in rad.
+    dt_s : float
+        Time between two waypoints, in s.
+
+    Returns
+    -------
+    list of float
+        N tool speeds, in m/s.
+
+    Raises
+    ------
+    ValueError, TypeError
+        As ``tool_speed_m_s``.
+    """
+    dt = checked_real("dt_s", dt_s, positive=True)
+    previous_m = fk_tcp(q_start_rad)[:3, 3]
+    speeds = []
+    for q_next in q_path_rad:
+        next_m = fk_tcp(q_next)[:3, 3]
+        speeds.append(_chord_speed_m_s(previous_m, next_m, dt))
+        previous_m = next_m
+    return speeds
 
 
 def check_waypoint(
@@ -274,7 +321,7 @@ def check_waypoint(
     dq_prev = checked_joint_array("dq_prev_rad_s", dq_prev_rad_s)
     q_next = checked_joint_array("q_next_rad", q_next_rad)
     dq_next = checked_joint_array("dq_next_rad_s", dq_next_rad_s)
-    dt = _checked_dt(dt_s)
+    dt = checked_real("dt_s", dt_s, positive=True)
     _refuse_non_finite(
         {
             "q_prev_rad": q_prev,
@@ -284,7 +331,7 @@ def check_waypoint(
         }
     )
 
-    reasons = _target_reasons(q_next, limits)
+    reasons, tool_next_m = _target_reasons(q_next, limits)
 
     # Joint-space speed and acceleration, joint by joint.
     v_max = limits.joint_velocity_max_rad_s
@@ -293,29 +340,29 @@ def check_waypoint(
     step_speed = np.abs(q_next - q_prev) / dt
     acceleration = np.abs(dq_next - dq_prev) / dt
     for k in range(N_JOINTS):
-        joint = f"joint{k + 1}"
+        joint = JOINT_NAMES[k]
         if commanded_speed[k] > v_max[k]:
             reasons.append(
-                f"{joint} commanded speed |dq_next| {_text(commanded_speed[k])} rad/s is above "
-                f"joint_velocity_max_rad_s {_text(v_max[k])}"
+                f"{joint} commanded speed |dq_next| {float_text(commanded_speed[k])} rad/s is "
+                f"above joint_velocity_max_rad_s {float_text(v_max[k])}"
             )
         if step_speed[k] > v_max[k]:
             reasons.append(
-                f"{joint} step speed |q_next - q_prev| / dt {_text(step_speed[k])} rad/s is "
-                f"above joint_velocity_max_rad_s {_text(v_max[k])}"
+                f"{joint} step speed |q_next - q_prev| / dt {float_text(step_speed[k])} rad/s is "
+                f"above joint_velocity_max_rad_s {float_text(v_max[k])}"
             )
         if acceleration[k] > a_max[k]:
             reasons.append(
-                f"{joint} acceleration |dq_next - dq_prev| / dt {_text(acceleration[k])} "
-                f"rad/s^2 is above joint_acceleration_max_rad_s2 {_text(a_max[k])}"
+                f"{joint} acceleration |dq_next - dq_prev| / dt {float_text(acceleration[k])} "
+                f"rad/s^2 is above joint_acceleration_max_rad_s2 {float_text(a_max[k])}"
             )
 
-    # Task-space tool speed (chord speed, D4).
-    tool_speed = tool_speed_m_s(q_prev, q_next, dt)
+    # Task-space tool speed (chord speed, D4), from q_next's tool point found above.
+    tool_speed = _chord_speed_m_s(fk_tcp(q_prev)[:3, 3], tool_next_m, dt)
     if tool_speed > limits.task_space_tcp_speed_max_m_s:
         reasons.append(
-            f"tool speed {_text(tool_speed)} m/s is above "
-            f"task_space_tcp_speed_max_m_s {_text(limits.task_space_tcp_speed_max_m_s)}"
+            f"tool speed {float_text(tool_speed)} m/s is above "
+            f"task_space_tcp_speed_max_m_s {float_text(limits.task_space_tcp_speed_max_m_s)}"
         )
 
     if reasons:
