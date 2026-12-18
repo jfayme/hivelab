@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
 - **Overall progress:** 13 / 19 increments complete (68%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17; 9b replay and 9c pose A added 2026-12-18); Gate 1 passed 2026-12-15
-- **Current focus:** Step 9b (`hivelab replay`) **`IN PROGRESS`** 2026-12-18: built by Claude (`c5f6788`, Parts A and B together, R2), awaiting Gemini's `tests/test_replay.py`, then the sci-review. Step 9c (pose A in the limits file): schema approved; built once you have chosen pose A. Inc 9 (`hivelab mirror`) `DONE`, `sci-review` `SAFE TO MERGE`, its 3 MINORs fixed (`0d81138`). Your Inc 9 decisions: (1) the polish (`DONE`), (2) Pose A as named rows `pose_a,joint1..6` in `tests/known_answers/robot_limits.csv` (schema in 09c), (3) start **Gate 2** (preview poses in `hivelab mirror`) and plan **`hivelab replay`** (09b). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` is not pushed until then.
+- **Current focus:** Step 9b (`hivelab replay`) **`IN PROGRESS`** 2026-12-18: built by Claude (`c5f6788`, Parts A and B together, R2), awaiting Gemini's `tests/test_replay.py`, then the sci-review. Step 9c (pose A in the limits file) **`IN PROGRESS`** 2026-12-18: built by Claude, committed by you with your six `pose_a` rows, awaiting Gemini's tests, then the sci-review. Inc 9 (`hivelab mirror`) `DONE`, `sci-review` `SAFE TO MERGE`, its 3 MINORs fixed (`0d81138`). Your Inc 9 decisions: (1) the polish (`DONE`), (2) Pose A as named rows `pose_a,joint1..6` in `tests/known_answers/robot_limits.csv` (schema in 09c), (3) start **Gate 2** (preview poses in `hivelab mirror`) and plan **`hivelab replay`** (09b). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` is not pushed until then.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -38,7 +38,7 @@
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini (CSV: you) | DONE (re-check SAFE TO MERGE) | [08b-arm-controller.md](./08b-arm-controller.md) | `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f` | fast suite: 849 passed, 2 skipped; `ruff` + pre-commit clean; re-check `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR) |
 | 9 | `hivelab mirror` | 1 · offline | Claude / Gemini (swapped at your request) | DONE (sci-review SAFE TO MERGE; 3-MINOR polish done) | [09-mirror.md](./09-mirror.md) | `60b84d5`, `8cda25d`, `fab2563`, `0d81138` | `pytest tests/test_mirror.py`: 19 passed; fast suite: 868 passed, 2 skipped; `ruff` + pre-commit clean; `sci-review` `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR, 3 MINOR) |
 | 9b | `hivelab replay` (Parts A and B) | 1 · offline | Claude / Gemini | IN PROGRESS (built, awaiting tests) | [09b-replay.md](./09b-replay.md) | `c5f6788` | builder: 40 of 40 drills; fast suite 868 passed, 2 skipped; `ruff` + pre-commit clean |
-| 9c | Pose A in the limits file (Gate 2) | 1 · offline | Claude / Gemini (CSV: you) | PLANNED | [09c-pose-a.md](./09c-pose-a.md) | — | — |
+| 9c | Pose A in the limits file (Gate 2) | 1 · offline | Claude / Gemini (CSV: you) | IN PROGRESS (built, awaiting tests) | [09c-pose-a.md](./09c-pose-a.md) | your step-2 commit | builder: 11 of 11 loader checks on a scratch CSV; fast suite 868 passed, 2 skipped on it; `ruff` clean |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
 | 11 | `MotorBridgeArm`, commands | 3 · Ubuntu, powered | Claude / Gemini | PENDING | — | — | — |
 | 12 | `hivelab move-joints` | 3 · Ubuntu, powered | Gemini / Claude | PENDING | — | — | — |
@@ -774,7 +774,7 @@
 - **Size:** about 900 changed lines (`replay.py` 757, of which 607 code), against about 350 estimated; R2 allowed more than 300.
 - **Notes for the tests (Gemini):** scenario 6 as amended; for a truly lost bad frame, advance the clock one period before the alerted hold's first read (hook on `controller._alert_pending`); share `_ScriptedOperator` through `conftest.py`; `RunLog` with `clock=lambda: 0.0` commits only at close, so crash tests need `time.monotonic` with a small `commit_period_s` and no close; `bad_frames` counts distinct frames by `seq`.
 
-### Step 9c — Pose A in the limits file (`SCHEMA APPROVED` · 2026-12-18)
+### Step 9c — Pose A in the limits file (`IN PROGRESS` · 2026-12-18)
 - **Sub-plan:** [09c-pose-a.md](./09c-pose-a.md) (Claude, 2026-12-18), from your Inc 9 decision Q2.
 - **The schema:** six rows of yours, `pose_a,jointN,<angle>,0,rad,<source>,<verified_by>,<date>`, loaded as `RobotLimits.pose_a_rad`, checked against the joint ranges as the park pose is.
   - Gate 2's criterion (`check_target`; `check_path` from park to A and from A to park) is a test on the committed values, because the gate cannot be imported by the loader.
@@ -782,3 +782,26 @@
 - **When:** after you have chosen a non-park Pose A with `hivelab mirror --pose-rad ...` (`09b` builds first).
 - **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18, `1c2613e`: 0 BLOCKER, 0 MAJOR, 3 MINOR build notes: include `len(csv_rows) == 82` at `tests/test_limits.py:90` in builder's step 1 field-list updates; note `76 → 82` rows + trailing newline in step 2; keep bidirectional + `preview_pose` checks in `test_pose_a.py`).
 - **Approved:** schema (`D1–D4` + 3 pre-check notes) approved `2026-12-18`; build held until `09b` completes and human provides the 6 non-park `pose_a` angles.
+- **Decision (2026-12-18, chat):** build 9c before handing 9b to Gemini, so that Gemini tests both after your step-2 commit. This replaces "build held until `09b` completes"; your six angles are still needed, at step 2.
+- **Built (Claude, 2026-12-18; built, awaiting tests):** committed by you in step 2, with your rows (D3: the loader refuses the file until they exist).
+  - `safety/limits.py`: rows `pose_a,jointN` map to `RobotLimits.pose_a_rad` (after `park_pose_rad`, read-only, in `_PER_JOINT_FIELDS`, in the class docstring); `_contradictions` checks pose A against each joint's range as it does the park pose.
+  - `AGENTS.md`: pose A keeps its name, without `joint_`.
+  - Test lines changed with the field, so the suite stays green (Gemini to check them): `tests/test_limits.py` `_PER_JOINT_FIELDS`, the row count `76 → 82` (pre-check note 1) and the park-pose branch, which now also reads the `pose_a` rows; `tests/test_limit_names.py` `unprefixed_arrays`.
+- **Builder's checks** (a scratch copy of the CSV with the sub-plan's format example `0 0.3 0.5 0 0 0`, never committed): 11 of 11 pass.
+  - The copy loads, giving `pose_a_rad` in joint order, read-only.
+  - A pose A over joint 3's maximum is refused with `joint3: pose_a_rad 3.15 is outside [-0.02, 3.14]`; at the maximum itself it is accepted.
+  - A missing, duplicate, nonzero-tolerance or wrong-unit `pose_a` row is refused, naming the row.
+  - The real CSV is refused, naming the six missing rows.
+  - Gate 2's criterion runs as the tests will run it: `check_target`, and `check_path` from park to A and from A to park (134 waypoints each).
+  - The fast suite with the scratch copy as the default limits file: 868 passed, 2 skipped, the same 2 third-party warnings.
+  - On the real CSV before your rows: 259 failed, every one from the loader refusing the six missing `pose_a` rows (D3).
+  - `ruff check` and `ruff format --check` clean.
+- **Size:** 35 insertions, 18 deletions in 4 files (about 25 lines estimated).
+- **Pose A recommended by Claude at your request (2026-12-18; you had no preference):** `[-0.3, 0.4, 0.7, -0.3, -0.3, -0.3]` rad, chosen from 7 named candidates and a J2 × J3 grid, scored with the gate's own functions.
+  - Every joint moves 0.3-0.7 rad, so stage 3 exercises all six motors. J2 and J3 sit off their stops: their range margins are 0.42 and 0.72 rad, and no joint is closer than 0.42 rad to an end.
+  - The tool rises 0.16 m, nearly straight up, from (0.302, 0, 0.218) m to (0.285, 0.025, 0.374) m: mid box height and close to the centre plane. The move lasts 3.76 s (188 waypoints), with a peak tool speed of 0.080 m/s against the 0.25 cap, the lowest of the candidates.
+  - Along the path, no margin is smaller than at the park pose itself: tool box z 0.118 m, joints 3-6 above their floor by 0.065 m, the lowest point of links 3 onwards 0.120 m above the table. Only the base keep-out shrinks, from 0.142 to 0.126 m.
+  - Gravity at A is at most 0.52 of a feed-forward cap (J3 6.23 N·m), against 0.58 at park (J3 6.98 N·m).
+  - Self-clearance, from collision-mesh vertices on a 4 mm grid: the only close pairs at A are wrist neighbours (link3-link5 at 12 mm, link3-link6 at 75 mm), gaps built into the design that J2 and J3 do not change. Along the path, the smallest gap is at the park pose (link2-link5, 3 mm, the folded rest).
+  - Not checked: the bench itself (cables, clamps, where the deck is), since the table is assumed at z = 0 under the base. The scratch scripts are not in git. Your preview in `hivelab mirror` is the check Gate 2 asks for.
+- **Notes for the tests (Gemini):** pre-check note 3 still applies: with pose A equal to the park pose, `check_path` passes on 0 waypoints, so `test_pose_a.py` should assert that pose A differs from the park pose. Runs recorded before the rows exist carry limits text without `pose_a`, and the replay (09b) refuses them, naming the missing rows: build 9b's test runs from the committed CSV.

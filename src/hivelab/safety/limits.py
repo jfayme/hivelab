@@ -89,8 +89,10 @@ def _numeric_row_table() -> dict[tuple[str, str], tuple[str, int | None, str]]:
         joint = JOINT_NAMES[joint_index]
         for quantity, (field, unit) in _PER_JOINT_ROWS.items():
             table[(joint, quantity)] = (field, joint_index, unit)
-        # The park pose is written the other way round: input park_pose, quantity jointN.
+        # The park pose and pose A are written the other way round: input park_pose or
+        # pose_a, quantity jointN.
         table[("park_pose", joint)] = ("park_pose_rad", joint_index, "rad")
+        table[("pose_a", joint)] = ("pose_a_rad", joint_index, "rad")
     for key, (field, unit) in _SCALAR_ROWS.items():
         table[key] = (field, None, unit)
     for key, field in _COUNT_ROWS.items():
@@ -99,7 +101,11 @@ def _numeric_row_table() -> dict[tuple[str, str], tuple[str, int | None, str]]:
 
 
 _NUMERIC_ROWS = _numeric_row_table()
-_PER_JOINT_FIELDS = (*[field for field, _ in _PER_JOINT_ROWS.values()], "park_pose_rad")
+_PER_JOINT_FIELDS = (
+    *[field for field, _ in _PER_JOINT_ROWS.values()],
+    "park_pose_rad",
+    "pose_a_rad",
+)
 _SCALAR_FIELDS = tuple(field for field, _ in _SCALAR_ROWS.values())
 _COUNT_FIELDS = tuple(_COUNT_ROWS.values())
 
@@ -148,8 +154,10 @@ class RobotLimits:
     last (``task_space,x_min`` gives ``task_space_x_min_m``), stored as ``float``. Each
     per-joint field gathers the rows of joints 1-6 into a (6,) float array, in joint
     order, copied in and read-only. Joint-space limits take the prefix ``joint_``
-    (``jointN,position_min`` gives ``joint_position_min_rad``); the MIT gains and the
-    park pose keep their own names (``mit_kp_nm_per_rad``, ``park_pose_rad``). The two
+    (``jointN,position_min`` gives ``joint_position_min_rad``); the MIT gains, the park
+    pose and pose A keep their own names (``mit_kp_nm_per_rad``, ``park_pose_rad``,
+    ``pose_a_rad``). Pose A is the bench target approved at Gate 2; the loader checks
+    only that it lies in the joint ranges, and a test checks it against the gate. The two
     count fields (unit ``count``) are stored as ``int``. Build it with ``load_limits``. A
     direct construction (in tests) runs the same type and consistency checks, but its
     ``sha256`` then describes no file.
@@ -173,6 +181,7 @@ class RobotLimits:
     mit_kd_nm_s_per_rad: np.ndarray
     joint_gravity_ff_max_nm: np.ndarray
     park_pose_rad: np.ndarray
+    pose_a_rad: np.ndarray  # the M1 bench target approved at Gate 2 (sub-plan 09c)
     # Scalars.
     task_space_tcp_speed_max_m_s: float
     task_space_x_min_m: float
@@ -248,20 +257,22 @@ class RobotLimits:
             if not np.all(np.isfinite(getattr(self, name))):
                 problems.append(f"{name} must be finite, got {getattr(self, name)}")
 
-        # Each joint needs a real range, with the park pose inside it; otherwise the
-        # park would be refused only when it is needed, during a thermal park.
+        # Each joint needs a real range, with the park pose and pose A inside it;
+        # otherwise the park would be refused only when it is needed, during a thermal
+        # park, and a move to pose A only when stage 3 starts.
         for k in range(N_JOINTS):
             low, high = self.joint_position_min_rad[k], self.joint_position_max_rad[k]
-            park = self.park_pose_rad[k]
             if not low < high:
                 problems.append(
                     f"{JOINT_NAMES[k]}: joint_position_min_rad {low} is not below "
                     f"joint_position_max_rad {high}"
                 )
-            if not low <= park <= high:
-                problems.append(
-                    f"{JOINT_NAMES[k]}: park_pose_rad {park} is outside [{low}, {high}]"
-                )
+            for pose_name in ("park_pose_rad", "pose_a_rad"):
+                angle = getattr(self, pose_name)[k]
+                if not low <= angle <= high:
+                    problems.append(
+                        f"{JOINT_NAMES[k]}: {pose_name} {angle} is outside [{low}, {high}]"
+                    )
 
         for name in _POSITIVE_FIELDS:
             if not np.all(np.asarray(getattr(self, name)) > 0):

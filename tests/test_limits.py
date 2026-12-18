@@ -52,7 +52,7 @@ _SCALAR_KEY_TO_FIELD = {
     ("motor", "temperature_resume"): "motor_temperature_resume_c",
 }
 
-_PER_JOINT_FIELDS = (*_PER_JOINT_QUANTITY_TO_FIELD.values(), "park_pose_rad")
+_PER_JOINT_FIELDS = (*_PER_JOINT_QUANTITY_TO_FIELD.values(), "park_pose_rad", "pose_a_rad")
 
 
 def _read_real_csv_table() -> tuple[list[str], list[list[str]]]:
@@ -87,7 +87,7 @@ def test_real_limits_file_loads_and_matches_every_csv_row() -> None:
     with LIMITS_PATH.open(newline="", encoding="utf-8") as handle:
         csv_rows = list(csv.DictReader(handle))
 
-    assert len(csv_rows) == 76
+    assert len(csv_rows) == 82
     for row in csv_rows:
         key = (row["input"], row["quantity"])
         if key == ("fault", "stop_behaviour"):
@@ -96,9 +96,9 @@ def test_real_limits_file_loads_and_matches_every_csv_row() -> None:
             joint_idx = int(key[0].removeprefix("joint")) - 1
             field = _PER_JOINT_QUANTITY_TO_FIELD[key[1]]
             assert getattr(limits, field)[joint_idx] == float(row["expected"])
-        elif key[0] == "park_pose" and key[1].startswith("joint"):
+        elif key[0] in ("park_pose", "pose_a") and key[1].startswith("joint"):
             joint_idx = int(key[1].removeprefix("joint")) - 1
-            assert limits.park_pose_rad[joint_idx] == float(row["expected"])
+            assert getattr(limits, f"{key[0]}_rad")[joint_idx] == float(row["expected"])
         else:
             field = _SCALAR_KEY_TO_FIELD[key]
             assert getattr(limits, field) == float(row["expected"])

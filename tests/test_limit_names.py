@@ -94,8 +94,14 @@ def test_every_joint_task_and_clearance_field_is_named_after_its_csv_row() -> No
 
 def test_joint_space_arrays_carry_the_prefix_and_no_field_says_workspace() -> None:
     limits = load_limits()
-    # The MIT gains and the park pose keep their names (section 3, "Unchanged").
-    unprefixed_arrays = {"mit_kp_nm_per_rad", "mit_kd_nm_s_per_rad", "park_pose_rad"}
+    # The MIT gains, the park pose and pose A keep their names (section 3, "Unchanged";
+    # pose A from sub-plan 09c).
+    unprefixed_arrays = {
+        "mit_kp_nm_per_rad",
+        "mit_kd_nm_s_per_rad",
+        "park_pose_rad",
+        "pose_a_rad",
+    }
 
     for field in dataclasses.fields(RobotLimits):
         assert "workspace" not in field.name
