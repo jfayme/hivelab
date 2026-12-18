@@ -788,6 +788,88 @@ def test_speed_watch_measures_from_start_feedback_and_stays_active_when_parking(
     assert any("not later than" in r for r in exc_info.value.reasons)
 
 
+# --- 3c. Follow-up 05c sci-review MINOR 1: corrupt age skips frame-time & speed -
+
+
+@pytest.mark.parametrize("corrupt_age", [0.0, -0.5])
+def test_corrupt_non_positive_age_skips_frame_time_not_later_check(corrupt_age: float) -> None:
+    """Ages <= 0 give only the corrupt-age reason even if read_time_s - age_s <= good_time."""
+    limits = load_limits()
+    good_times = np.full(N_JOINTS, 1.0)
+    good_times[1] = 2.0
+    history = _make_history(last_good_frame_time_s=good_times)
+    ages = np.full(N_JOINTS, 0.01, dtype=float)
+    ages[1] = corrupt_age
+    # With read_time_s=1.4 and age=-0.5 -> naive frame_time=1.9 <= 2.0 (others: 1.39 > 1.0).
+    # With read_time_s=1.5 and age=0.0 -> naive frame_time=1.5 <= 2.0 (others: 1.49 > 1.0).
+    read_time_s = 1.4 if corrupt_age == -0.5 else 1.5
+    state = _make_state(age_s=ages, seq=np.full(N_JOINTS, 11), read_time_s=read_time_s)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(state, history, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    reasons = exc_info.value.reasons
+    assert len(reasons) == 1
+    assert "joint2" in reasons[0]
+    assert "corrupt" in reasons[0]
+    assert "not later than" not in reasons[0]
+
+
+@pytest.mark.parametrize("corrupt_age", [0.0, -0.001])
+def test_corrupt_non_positive_age_skips_speed_check(corrupt_age: float) -> None:
+    """Ages <= 0 with bad_in_a_row at max do not emit a bogus feedback_speed_max_rad_s fault."""
+    limits = load_limits()
+    bad_streak = np.zeros(N_JOINTS, dtype=int)
+    bad_streak[2] = limits.feedback_bad_in_a_row_max
+    history = _make_history(
+        last_good_frame_time_s=np.full(N_JOINTS, 1.0),
+        bad_in_a_row=bad_streak,
+        bad_total=bad_streak.copy(),
+    )
+    # 0.02 rad <= jump_max (0.025) would be overspeed over 0.02 s or 0.021 s if speed ran.
+    q = np.zeros(N_JOINTS, dtype=float)
+    q[2] = 0.02
+    assert q[2] <= limits.feedback_jump_max_rad
+    ages = np.full(N_JOINTS, 0.01, dtype=float)
+    ages[2] = corrupt_age
+    state = _make_state(q_rad=q, age_s=ages, seq=np.full(N_JOINTS, 11), read_time_s=1.02)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(state, history, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    reasons = exc_info.value.reasons
+    assert len(reasons) == 1
+    assert "joint3" in reasons[0]
+    assert "corrupt" in reasons[0]
+    assert not any("feedback_speed_max_rad_s" in r for r in reasons)
+
+
+@pytest.mark.parametrize("corrupt_age", [0.0, -0.001])
+def test_corrupt_non_positive_age_still_reports_jump_beyond_jump_max(corrupt_age: float) -> None:
+    """A corrupt age does not skip the jump check when |Δq| > feedback_jump_max_rad."""
+    limits = load_limits()
+    bad_streak = np.zeros(N_JOINTS, dtype=int)
+    bad_streak[4] = limits.feedback_bad_in_a_row_max
+    history = _make_history(
+        last_good_frame_time_s=np.full(N_JOINTS, 1.0),
+        bad_in_a_row=bad_streak,
+        bad_total=bad_streak.copy(),
+    )
+    q = np.zeros(N_JOINTS, dtype=float)
+    q[4] = _J5_INCIDENT_JUMP_RAD
+    ages = np.full(N_JOINTS, 0.01, dtype=float)
+    ages[4] = corrupt_age
+    state = _make_state(q_rad=q, age_s=ages, seq=np.full(N_JOINTS, 11), read_time_s=1.02)
+
+    with pytest.raises(SafetyViolation) as exc_info:
+        check_state(state, history, limits)
+    assert exc_info.value.fault_class is FaultClass.STOP_AND_ALERT
+    reasons = exc_info.value.reasons
+    assert any("joint5" in r and "corrupt" in r for r in reasons)
+    assert any("joint5" in r and "feedback_jump_max_rad" in r for r in reasons)
+    assert not any("feedback_speed_max_rad_s" in r for r in reasons)
+
+
 def test_repeated_good_frame_with_non_finite_temp_raises() -> None:
     """A synthetic repeated good frame with NaN temp_c must not pass silently (pre-check note 2)."""
     limits = load_limits()
