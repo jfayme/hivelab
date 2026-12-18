@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
 - **Overall progress:** 13 / 17 increments complete (76%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 9 (`hivelab mirror`) `DONE` 2026-12-18 (`8cda25d` built by Claude, `fab2563` tested by Gemini; `16 passed` mirror, `865 passed, 2 skipped` fast suite, `ruff` + pre-commit clean; [09-mirror.md](./09-mirror.md)); next is Step 5 `sci-review` on step 09 (`8cda25d`), then Gate 2 offline sign-off and your Phase 8 diff review before Ubuntu. Inc 8b `DONE` 2026-12-18 (**re-check `SAFE TO MERGE`** after follow-up `764bd17` / `7be9c5f`: 0 BLOCKER, 0 MAJOR, 1 cosmetic MINOR; `849 passed, 2 skipped`). Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; MINOR 1–3 follow-up `DONE` `6d24728`, `cbb9d2c`). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting Phase 8 diff review. `sci-foundation` is not pushed until then.
+- **Current focus:** Inc 9 (`hivelab mirror`) **`sci-review` `SAFE TO MERGE`** 2026-12-18 (0 BLOCKER, 0 MAJOR, 3 MINOR; `8cda25d` reviewed independently, `fab2563` written by Gemini). You chose: (1) patch the 3 MINOR polish items in a quick commit, (2) store Gate 2's Pose A as named rows (`pose_a,joint1..6`) in `tests/known_answers/robot_limits.csv`, and (3) start **Gate 2** (previewing poses in `hivelab mirror`) + have Claude plan **`hivelab replay`** (Step 8b R5). Inc 8b `DONE` (`SAFE TO MERGE`: `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f`), Inc 8a `DONE`, Inc 5c `DONE`, Inc 5b `DONE`, Inc 7′ `DONE`, Inc 7 `DONE`, Inc 6 `DONE` — all awaiting Phase 8 diff review before Ubuntu. `sci-foundation` is not pushed until then.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -36,7 +36,7 @@
 | 7′ | Name the limits by space & centralize constants | 1 · offline | Gemini / Claude (CSV: you) | DONE | [07p-limit-space-names.md](./07p-limit-space-names.md) | `9e8a736`, `5da8d3e` | fast suite: 677 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8a | `move_joints` command and run log (Parts A and B) | 1 · offline | Claude / Gemini (CSV: you) | DONE | [08a-move-joints.md](./08a-move-joints.md) | `9d6085e`, `5b3ea38`, `5bb19ef`, `82598d1`, `6d24728`, `cbb9d2c` | `pytest tests/test_runlog.py tests/test_commands.py tests/test_limits.py tests/test_constants.py`: 115 passed (14 runlog, 17 commands, 77 limits, 7 constants); fast suite: 809 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini (CSV: you) | DONE (re-check SAFE TO MERGE) | [08b-arm-controller.md](./08b-arm-controller.md) | `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f` | fast suite: 849 passed, 2 skipped; `ruff` + pre-commit clean; re-check `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR) |
-| 9 | `hivelab mirror` | 1 · offline | Claude / Gemini (swapped at your request) | DONE | [09-mirror.md](./09-mirror.md) | `60b84d5` (pre-check), `8cda25d`, `fab2563` | `pytest tests/test_mirror.py`: 16 passed; fast suite: 865 passed, 2 skipped; `ruff` + pre-commit clean |
+| 9 | `hivelab mirror` | 1 · offline | Claude / Gemini (swapped at your request) | DONE (sci-review SAFE TO MERGE; 3-MINOR polish requested) | [09-mirror.md](./09-mirror.md) | `60b84d5`, `8cda25d`, `fab2563` | `pytest tests/test_mirror.py`: 16 passed; fast suite: 865 passed, 2 skipped; `ruff` + pre-commit clean; `sci-review` `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR, 3 MINOR) |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
 | 11 | `MotorBridgeArm`, commands | 3 · Ubuntu, powered | Claude / Gemini | PENDING | — | — | — |
 | 12 | `hivelab move-joints` | 3 · Ubuntu, powered | Gemini / Claude | PENDING | — | — | — |
@@ -714,4 +714,18 @@
   - `ruff check .`: `All checks passed!`; `ruff format --check .`: `80 files already formatted`;
   - `pre-commit run --files tests/test_mirror.py`: all hooks passed.
 - **Deviations / Notes:** No `src/` or `tests/known_answers/` edits. In `slow_show` overrun test, used `0.045 s` advance rather than exact `0.04 s` so `clock() - start_s > 0.02` is free of IEEE-754 tie-breaking (matching the builder's observation of 8/10 overruns at exact `0.04 s`); MeshCat `Cylinder` exposes `radiusTop`/`radiusBottom` rather than `.radius`.
-- **Next:** Gemini (Neon at High) runs diff-mode `sci-review` on step 09 (`Run sci-review on step 09 of docs/plans/foundation.md (the step's commits in progress.md).`). Then Gate 2 offline sign-off and your Phase 8 diff review.
+- **Step sci-review (Gemini, diff mode on `8cda25d`, 2026-12-18):** **`SAFE TO MERGE`** *(0 BLOCKER, 0 MAJOR, 3 MINOR)*.
+  - **Independence:** `8cda25d` reviewed independently by Gemini; `fab2563` (`tests/test_mirror.py`) was written by Gemini so is **not** independent — check during Phase 8 diff review (or let Claude inspect it).
+  - **Checked out independently:** 0 edits under `tests/known_answers/`; all 74 mesh files match `refs/code/reBot-DevArm` (`7faab153...`) SHA-256 byte-for-byte; full URDF visual model loads all 25 geometries and matches `fk_tcp` to `0.0` m across 100 poses; degrees appear only in `_angle_text`; `draw_limits` uses `RobotLimits` exclusively; `NaN`/`inf` `JointState` renders cleanly; installed `hivelab mirror --hardware` returns exit `2`.
+  - **Three MINOR findings:**
+    1. `src/hivelab/mirror.py:251-252`: `duration_s=1e308` overflows `duration_s / CONTROL_PERIOD_S` to `inf`, raising `OverflowError` in `round(inf)` instead of `ValueError`.
+    2. `src/hivelab/cli.py:88-92`, `src/hivelab/mirror.py:428-436`: an existing-but-incomplete `--mesh-dir` causes `pin.buildModelsFromUrdf` to raise an uncaught `ValueError` traceback instead of exit `1` naming `data/README.md`.
+    3. `src/hivelab/mirror.py:267-280`: `KeyboardInterrupt` arriving inside `show()` leaves `summary.cycles` 1 below the number of readings judged.
+- **Human decisions (2026-12-18, via Lavish `.lavish/foundation-09-complete.html`):**
+  - **Q1:** Record `SAFE TO MERGE`, and fix the 3 MINORs in a quick polish commit.
+  - **Q2 (Gate 2 / Inc 12 Pose A storage):** Named rows in `tests/known_answers/robot_limits.csv` (`pose_a,joint1..6`), following the 3-bucket rule (human bench target).
+  - **Q3 (Next step):** Start Gate 2 now (preview candidate poses in `hivelab mirror --pose-rad ...` to choose Pose A) + have Claude plan `hivelab replay` (Step 8b R5).
+- **Next (Claude):**
+  1. Quick polish commit fixing the 3 `sci-review` MINORs in `mirror.py` / `cli.py` + regression tests in `tests/test_mirror.py` (with quick inspection of `fab2563` for independence).
+  2. Draft the sub-plan for `hivelab replay` (`docs/plans/foundation/09b-replay.md`, Step 8b R5) so replay is ready before Phase 2 / Inc 13, and propose the exact `pose_a,joint1..6` CSV schema for Gate 2 + Inc 12 (`--to A`).
+  - Meanwhile, you can preview candidate poses for Gate 2 with `hivelab mirror --pose-rad 0 0.3 0.5 0 0 0` or `hivelab mirror --pose-rad 0.4 0.25 0.25 0.1 -0.1 0.2`.
