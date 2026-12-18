@@ -694,3 +694,63 @@ def test_session_hold_alert_and_disk_free_reject_zero_negative_and_wrong_unit(
         path = _write_csv(tmp_path / f"bad_{quantity}_{bad_value}.csv", header, rows)
         with pytest.raises(ValueError, match=field_name):
             load_limits(path)
+
+
+def test_pose_a_loads_in_joint_order_read_only() -> None:
+    """pose_a,joint1..6 load into read-only RobotLimits.pose_a_rad in joint order (09c)."""
+    limits = load_limits()
+    _, rows = _read_real_csv_table()
+    expected = np.array(
+        [float(rows[_row_index(rows, "pose_a", f"joint{j}")][2]) for j in range(1, N_JOINTS + 1)]
+    )
+
+    assert limits.pose_a_rad.shape == (N_JOINTS,)
+    assert limits.pose_a_rad.dtype == np.float64
+    assert limits.pose_a_rad.flags.writeable is False
+    np.testing.assert_array_equal(limits.pose_a_rad, expected)
+    with pytest.raises(ValueError):
+        limits.pose_a_rad[0] = 0.0
+
+
+def test_pose_a_missing_duplicate_nonzero_tolerance_or_wrong_unit_refused(tmp_path: Path) -> None:
+    """Missing, duplicate, nonzero-tolerance, or wrong-unit pose_a rows fail loudly (09c)."""
+    header, rows = _read_real_csv_table()
+    missing_rows = [list(r) for r in rows]
+    del missing_rows[_row_index(missing_rows, "pose_a", "joint3")]
+    with pytest.raises(ValueError, match=r"pose_a,joint3"):
+        load_limits(_write_csv(tmp_path / "missing_pose_a.csv", header, missing_rows))
+
+    dup_rows = [list(r) for r in rows]
+    dup_rows.append(list(dup_rows[_row_index(dup_rows, "pose_a", "joint2")]))
+    with pytest.raises(ValueError, match=r"pose_a,joint2.*duplicate"):
+        load_limits(_write_csv(tmp_path / "dup_pose_a.csv", header, dup_rows))
+
+    tol_rows = [list(r) for r in rows]
+    tol_rows[_row_index(tol_rows, "pose_a", "joint4")][3] = "0.01"
+    with pytest.raises(ValueError, match=r"pose_a,joint4.*tolerance"):
+        load_limits(_write_csv(tmp_path / "tol_pose_a.csv", header, tol_rows))
+
+    unit_rows = [list(r) for r in rows]
+    unit_rows[_row_index(unit_rows, "pose_a", "joint5")][4] = "deg"
+    with pytest.raises(ValueError, match=r"pose_a,joint5.*unit"):
+        load_limits(_write_csv(tmp_path / "unit_pose_a.csv", header, unit_rows))
+
+
+def test_pose_a_outside_joint_range_refused_and_at_bound_accepted(tmp_path: Path) -> None:
+    """pose_a outside joint3 range fails naming pose_a_rad and joint3; exact bounds pass."""
+    header, rows = _read_real_csv_table()
+    j3_min = float(rows[_row_index(rows, "joint3", "position_min")][2])
+    j3_max = float(rows[_row_index(rows, "joint3", "position_max")][2])
+
+    for bad_angle in (float(np.nextafter(j3_min, -np.inf)), float(np.nextafter(j3_max, np.inf))):
+        bad_rows = [list(r) for r in rows]
+        bad_rows[_row_index(bad_rows, "pose_a", "joint3")][2] = repr(bad_angle)
+        path = _write_csv(tmp_path / f"bad_j3_{bad_angle!r}.csv", header, bad_rows)
+        with pytest.raises(ValueError, match=r"joint3.*pose_a_rad"):
+            load_limits(path)
+
+    for bound_angle in (j3_min, j3_max):
+        ok_rows = [list(r) for r in rows]
+        ok_rows[_row_index(ok_rows, "pose_a", "joint3")][2] = repr(bound_angle)
+        loaded = load_limits(_write_csv(tmp_path / f"ok_j3_{bound_angle!r}.csv", header, ok_rows))
+        assert loaded.pose_a_rad[2] == bound_angle
