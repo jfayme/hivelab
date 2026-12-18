@@ -222,3 +222,10 @@ Verified zero new reference values needed (`tests/known_answers/robot_limits.csv
 
 ## 7. Questions for Claude
 (Left empty; the implementer fills it.)
+
+## Review notes
+
+- **R1 (2026-12-18 — Approval, D1–D7 + Pre-check):** Approved `09-mirror.md` (`D1–D7`) and all five `sci-review` pre-check minor notes (`60b84d5`); ready for Gemini to build (with the split trigger at ~300 lines if needed).
+- **R2 (2026-12-18 — D4 Display Units):** On the 1 Hz human-facing terminal report, show joint angles in **radians with degrees in parentheses** (e.g. `0.500 rad (28.6 deg)`), keeping radians primary and converting to degrees in one place at the human-facing edge (`AGENTS.md`).
+- **R3 (2026-12-18 — Survey Item A5 Limits Overlay):** Include the **toggleable safety-limits overlay** in MeshCat right now in Step 09 (or split into 9b if the build passes ~300 lines): translucent task-space box, `task_space_base_keepout_radius_m` keep-out cylinder, `task_space_reach_max_m` reach cylinder, and `arm_clearance_joint_z_min_m` floor plane, built once at startup directly from `RobotLimits` (never hardcoded, zero 10 Hz per-frame cost), grouped under `limits/` in MeshCat's browser Scene tree and toggleable via `--show-limits` / `--no-limits` CLI flag (default on; visual aid only — `check_target`/`check_path` remains the sole authority).
+- **R4 (2026-12-18 — Fresh-Machine / Ubuntu Asset Discovery):** In Step 09 step 1, add copy-pasteable Ubuntu/bash fetch commands in `data/README.md` for `data/robot_model/rebot_b601_rs/meshes/` (pinned to `Seeed-Projects/reBot-DevArm` commit `7faab1530837914ad58af5a159111f7781a6a2c5`) with a rule to document every future untracked runtime asset there, and add a short **"Fresh machine / Ubuntu setup"** block to `AGENTS.md` (auto-loaded by both Gemini and Claude via `@AGENTS.md` in `CLAUDE.md`) pointing to `environment.yml`, `data/README.md`, and `refs/README.md`.

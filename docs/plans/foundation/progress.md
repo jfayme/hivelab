@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
 - **Overall progress:** 12 / 17 increments complete (71%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 9 (`hivelab mirror`) `PLANNED` 2026-12-18: sub-plan [09-mirror.md](./09-mirror.md), awaiting Gemini's pre-check and your approval of D1-D7. Inc 8b `DONE` 2026-12-18 (**re-check `SAFE TO MERGE`** after follow-up `764bd17` / `7be9c5f`: 0 BLOCKER, 0 MAJOR, 1 cosmetic MINOR; `849 passed, 2 skipped`). Offline safety stack is complete; after Inc 9 come Gate 2 and your Phase 8 diff review in one pass before moving to Ubuntu and the real arm (your decision, 2026-12-18). Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; MINOR 1–3 follow-up `DONE` `6d24728`, `cbb9d2c`). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting Phase 8 diff review. `sci-foundation` is not pushed until then.
+- **Current focus:** Inc 9 (`hivelab mirror`) `APPROVED` 2026-12-18 ([09-mirror.md](./09-mirror.md); pre-check `PASS` `60b84d5`; Review notes R1–R4: D1–D7 + 5 pre-check minor notes, rad + deg display on 1 Hz report, toggleable A5 limits overlay from `RobotLimits`, and Ubuntu fresh-machine asset pointers in `data/README.md` + `AGENTS.md`); ready for Gemini to build, then Claude tests and runs `sci-review`. Inc 8b `DONE` 2026-12-18 (**re-check `SAFE TO MERGE`** after follow-up `764bd17` / `7be9c5f`: 0 BLOCKER, 0 MAJOR, 1 cosmetic MINOR; `849 passed, 2 skipped`). Offline safety stack is complete; after Inc 9 come Gate 2 and your Phase 8 diff review in one pass before moving to Ubuntu and the real arm (your decision, 2026-12-18). Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; MINOR 1–3 follow-up `DONE` `6d24728`, `cbb9d2c`). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting Phase 8 diff review. `sci-foundation` is not pushed until then.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -36,7 +36,7 @@
 | 7′ | Name the limits by space & centralize constants | 1 · offline | Gemini / Claude (CSV: you) | DONE | [07p-limit-space-names.md](./07p-limit-space-names.md) | `9e8a736`, `5da8d3e` | fast suite: 677 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8a | `move_joints` command and run log (Parts A and B) | 1 · offline | Claude / Gemini (CSV: you) | DONE | [08a-move-joints.md](./08a-move-joints.md) | `9d6085e`, `5b3ea38`, `5bb19ef`, `82598d1`, `6d24728`, `cbb9d2c` | `pytest tests/test_runlog.py tests/test_commands.py tests/test_limits.py tests/test_constants.py`: 115 passed (14 runlog, 17 commands, 77 limits, 7 constants); fast suite: 809 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini (CSV: you) | DONE (re-check SAFE TO MERGE) | [08b-arm-controller.md](./08b-arm-controller.md) | `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f` | fast suite: 849 passed, 2 skipped; `ruff` + pre-commit clean; re-check `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR) |
-| 9 | `hivelab mirror` | 1 · offline | Gemini / Claude | PLANNED | [09-mirror.md](./09-mirror.md) | — | — |
+| 9 | `hivelab mirror` | 1 · offline | Gemini / Claude | APPROVED (R1–R4) | [09-mirror.md](./09-mirror.md) | `60b84d5` (pre-check) | Pre-check `PASS` (0 BLOCKER, 0 MAJOR, 5 MINOR) |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
 | 11 | `MotorBridgeArm`, commands | 3 · Ubuntu, powered | Claude / Gemini | PENDING | — | — | — |
 | 12 | `hivelab move-joints` | 3 · Ubuntu, powered | Gemini / Claude | PENDING | — | — | — |
@@ -616,10 +616,14 @@
   - **Cosmetic MINOR note (no fix required):** in `src/hivelab/supervisor.py:685-686` (`_note_suppressed`), `self._log_state(...)` runs one line before `self._operator.alert(message)` when `check_healthy()` fails; harmless today because `log_reading` already confirmed the log is open earlier in the cycle, though alert-first (matching `_report_lost_arm`) would be slightly cleaner defensively.
 - **Next:** Draft sub-plan for **Inc 9 (`hivelab mirror`)** (Claude plans, Gemini builds, Claude tests — then Gate 2 offline sign-off and Phase 8 diff review). Done: see Inc 9 below.
 
-### Inc 9 — `hivelab mirror` (`PLANNED` · 2026-12-18)
+### Inc 9 — `hivelab mirror` (`APPROVED` · 2026-12-18)
 - **Sub-plan:** [09-mirror.md](./09-mirror.md) (Claude, 2026-12-18). Gemini builds, Claude tests; a sci- step, so Gemini pre-checks and Claude runs the sci-review.
-- **Pre-check (sci-):** awaiting Gemini (Neon at High).
-- **Approved:** awaiting approval (D1-D7).
+- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18, `60b84d5`: 0 BLOCKER, 0 MAJOR, 5 MINOR build notes: sum `FeedbackFault.history.bad_total` on fault and return empty warmup `reasons=()`, check Pinocchio joint/frame existence & `nq == 1` in `full_model_q` / `MeshcatArmView`, avoid `SimArm` cycle-0 2 ms latency `NaN` + validate `duration_s`, short-circuit `--hardware` before mesh/view and catch out-of-protocol `--pose-rad` cleanly, use `pip install --no-deps --no-build-isolation -e .`).
+- **Approved:** by you on 2026-12-18 (via Lavish `.lavish/foundation-09-review.html`, Review notes R1–R4 in `09-mirror.md`):
+  - **R1:** Approved D1–D7 + all 5 pre-check minor notes (`60b84d5`), ready for Gemini to build (split at ~300 lines if needed).
+  - **R2 (D4):** Show radians with degrees in parentheses on the 1 Hz report (e.g. `0.500 rad (28.6 deg)`), keeping radians primary and converting to degrees in one place at the human-facing edge.
+  - **R3 (Survey Item A5):** Include the toggleable safety-limits overlay in MeshCat right now in Step 09 (or 9b if > 300 lines): translucent task-space box, base keep-out cylinder, reach cylinder, and arm-clearance floor built once at startup from `RobotLimits` (never hardcoded), grouped under `limits/` in MeshCat's Scene tree and toggleable via `--show-limits` / `--no-limits`.
+  - **R4 (Fresh-machine / Ubuntu setup):** Add copy-pasteable Ubuntu mesh-fetch instructions in `data/README.md` (pinned to `7faab153...`) plus a short "Fresh machine / Ubuntu setup" pointer in `AGENTS.md` (auto-loaded by both Gemini and Claude via `@AGENTS.md` in `CLAUDE.md`) pointing to `environment.yml`, `data/README.md`, and `refs/README.md`.
 - **Decisions to approve, in short:**
   - D1: the mirror gets only `read_state`.
   - D2: the flags are `check_state`'s verdict, and the startup consensus restarts after every fault, because a hand-moved joint or a motor that restarts its frame numbers would otherwise stay flagged forever.
@@ -633,3 +637,4 @@
   - The full model with the fingers at 0 gives `fk_tcp`'s tool pose exactly (0.0 over 200 poses).
   - One MeshCat `display()` takes 15 ms (median), 36 ms at most.
 - **Open for Gate 2, not this step:** where pose A is recorded for Inc 12's `--to A`.
+- **Next:** Gemini (Orchestrator, Carbon planner): `Build docs/plans/foundation/09-mirror.md following plan-roadmap Mode 4.` (applying Review notes R1–R4 and the 5 pre-check minor notes).
