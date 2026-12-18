@@ -444,6 +444,25 @@ def test_writer_lag_exact_limit_passes_and_above_raises_then_clears_on_commit(
         log.close("lag_test_done")
 
 
+def test_nan_clock_makes_check_healthy_fail_closed(tmp_path: Path) -> None:
+    """A NaN reading from clock() fails closed in check_healthy() naming runlog_writer_lag_max_s."""
+    limits = load_limits()
+    fake_clock = _FakeClock(0.0)
+    commit_period_s = 10.0 * limits.runlog_writer_lag_max_s
+    log = RunLog(
+        tmp_path, backend="sim", limits=limits, clock=fake_clock, commit_period_s=commit_period_s
+    )
+
+    try:
+        log.log_reading(_make_state(read_time_s=1.0))
+        fake_clock.now_s = math.nan
+        with pytest.raises(RunLogError, match="runlog_writer_lag_max_s"):
+            log.check_healthy()
+    finally:
+        fake_clock.now_s = 0.0
+        log.close("nan_clock_test_done")
+
+
 def test_stopped_writer_thread_is_reported_by_check_healthy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

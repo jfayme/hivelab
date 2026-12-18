@@ -400,7 +400,29 @@ def test_move_joints_tracking_fault_brief_excursion_and_exact_grace_boundary(
     # 2. Brief lag above tracking_joint_error_max_rad for fewer readings than grace completes.
     dir_brief = tmp_path / "brief_lag"
     dir_brief.mkdir()
-    arm_b, clock_b, hist_b, lim_b, log_b = _make_setup(dir_brief, time_constant_s=0.25)
+    arm_b, clock_b, hist_b, lim_b, log_b = _make_setup(dir_brief, time_constant_s=0.22)
+    brief_waits = 0
+    above_limit_waits = 0
+    unjammed = False
+
+    def wait_with_brief_jam(target_s: float) -> None:
+        nonlocal brief_waits, above_limit_waits, unjammed
+        brief_waits += 1
+        _wait_until(clock_b)(target_s)
+        if brief_waits == 180:
+            arm_b.set_jammed(1, True)
+        if brief_waits >= 180 and not unjammed:
+            cmds_sent = [e for e in arm_b.command_log if e.kind == "command"]
+            if cmds_sent:
+                err = abs(float(cmds_sent[-1].q_rad[0] - arm_b.true_q_rad[0]))
+                if err > lim_b.tracking_joint_error_max_rad:
+                    above_limit_waits += 1
+                    # Keep the excursion strictly shorter than tracking_grace_s (0.10 s),
+                    # then release so the joint catches up cleanly below feedback_speed_max_rad_s.
+                    if above_limit_waits >= 2:
+                        arm_b.set_jammed(1, False)
+                        unjammed = True
+
     try:
         res_b = move_joints(
             arm_b,
@@ -410,12 +432,31 @@ def test_move_joints_tracking_fault_brief_excursion_and_exact_grace_boundary(
             limits=lim_b,
             run_log=log_b,
             clock=clock_b,
-            wait_until=_wait_until(clock_b),
+            wait_until=wait_with_brief_jam,
             stop_requested=lambda: False,
         )
     finally:
         log_b.close("brief_ok")
     assert res_b.cycles > 0
+    assert unjammed is True
+    assert np.all(res_b.history.bad_total == 0)
+    # Confirm from run.sqlite that measured readings actually exceeded tracking_joint_error_max_rad
+    # for 1 < readings_above < tracking_grace_s / dt and still completed cleanly.
+    rd_rows = _query_all(log_b.path, "SELECT cycle, q_rad_1 FROM readings ORDER BY cycle")
+    cm_rows = _query_all(
+        log_b.path, "SELECT cycle, q_rad_1 FROM commands WHERE kind='command' ORDER BY cycle"
+    )
+    cmd_q1_by_cycle = {row[0]: float(row[1]) for row in cm_rows}
+    held_q1 = float(q_held[0])
+    excursion_errors: list[float] = []
+    for cyc, meas_q1 in rd_rows:
+        err = abs(float(meas_q1) - held_q1)
+        if err > lim_b.tracking_joint_error_max_rad:
+            excursion_errors.append(err)
+        if cyc in cmd_q1_by_cycle:
+            held_q1 = cmd_q1_by_cycle[cyc]
+    assert 1 <= len(excursion_errors) <= 4
+    assert max(excursion_errors) > lim_b.tracking_joint_error_max_rad
 
     # 3. Exact boundary with binary 1/64 s steps and tracking_grace_s = 4/64 s.
     dir_exact = tmp_path / "exact_grace"
@@ -833,6 +874,91 @@ def test_move_joints_lost_bus_propagates_arm_backend_error_chained_to_fault(
     assert isinstance(cause, MoveFault)
     assert cause.fault_class is FaultClass.STOP_AND_ALERT
     assert any("read_state failed" in r for r in cause.reasons)
+
+
+def test_move_joints_first_waypoint_send_failure_holds_and_handles_dead_bus(
+    tmp_path: Path,
+) -> None:
+    """First command_position ArmBackendError triggers stop(HOLD) and chains on dead bus."""
+    q_held = np.array([0.05, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=float)
+    q_goal = np.array([0.4, 0.2, 0.2, 0.0, 0.0, 0.0], dtype=float)
+
+    # 1. Live bus refuses the first send: move_joints still calls stop(HOLD) and keeps q_held.
+    dir_live = tmp_path / "live_bus"
+    dir_live.mkdir()
+    arm1, clk1, hist1, lim1, log1 = _make_setup(dir_live, q_init=q_held)
+    before_len = len(arm1.command_log)
+
+    def fail_first_send(q: np.ndarray, dq: np.ndarray, tau: np.ndarray) -> None:
+        raise ArmBackendError("simulated partial CAN write on waypoint 1")
+
+    arm1.command_position = fail_first_send  # type: ignore[method-assign]
+    try:
+        with pytest.raises(MoveFault) as exc_live:
+            move_joints(
+                arm1,
+                q_goal,
+                q_held_rad=q_held,
+                history=hist1,
+                limits=lim1,
+                run_log=log1,
+                clock=clk1,
+                wait_until=_wait_until(clk1),
+                stop_requested=lambda: False,
+            )
+    finally:
+        log1.close("first_send_refused")
+
+    assert exc_live.value.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("command_position failed" in r for r in exc_live.value.reasons)
+    np.testing.assert_array_equal(exc_live.value.q_held_rad, q_held)
+    assert exc_live.value.q_held_rad.flags.writeable is False
+    new_cmds = arm1.command_log[before_len:]
+    assert len(new_cmds) == 1
+    assert new_cmds[0].kind == "stop"
+    assert new_cmds[0].behaviour.value == "hold"
+    assert _query_all(log1.path, "SELECT kind FROM commands ORDER BY rowid") == [("stop_hold",)]
+    assert _query_all(log1.path, "SELECT kind, fault_class FROM events ORDER BY rowid") == [
+        ("move_start", None),
+        ("fault", "stop_and_alert"),
+    ]
+
+    # 2. Dead bus during first send: hold fails and ArmBackendError propagates chained to MoveFault.
+    dir_dead = tmp_path / "dead_bus"
+    dir_dead.mkdir()
+    arm2, clk2, hist2, lim2, log2 = _make_setup(dir_dead, q_init=q_held)
+
+    def lose_bus_on_first_send(q: np.ndarray, dq: np.ndarray, tau: np.ndarray) -> None:
+        arm2.lose_bus()
+        raise ArmBackendError("bus dropped during waypoint 1")
+
+    arm2.command_position = lose_bus_on_first_send  # type: ignore[method-assign]
+    try:
+        with pytest.raises(ArmBackendError, match="cannot send stop\\(hold\\)") as exc_dead:
+            move_joints(
+                arm2,
+                q_goal,
+                q_held_rad=q_held,
+                history=hist2,
+                limits=lim2,
+                run_log=log2,
+                clock=clk2,
+                wait_until=_wait_until(clk2),
+                stop_requested=lambda: False,
+            )
+    finally:
+        log2.close("first_send_dead_bus")
+
+    cause = exc_dead.value.__cause__
+    assert isinstance(cause, MoveFault)
+    assert cause.fault_class is FaultClass.STOP_AND_ALERT
+    assert any("command_position failed" in r for r in cause.reasons)
+    np.testing.assert_array_equal(cause.q_held_rad, q_held)
+    assert _query_all(log2.path, "SELECT kind, fault_class FROM events ORDER BY rowid") == [
+        ("move_start", None),
+        ("fault", "stop_and_alert"),
+        ("fault", None),
+    ]
 
 
 def test_move_joints_fault_history_and_q_held_let_session_keep_watching(tmp_path: Path) -> None:
