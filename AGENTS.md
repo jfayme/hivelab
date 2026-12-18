@@ -5,6 +5,12 @@ Can a low-cost, vision-guided workstation built around the Seeed reBot B601-RS a
 - Environment: `conda env create -f environment.yml`, then `conda activate hivelab`
 - Fast tests: `pytest -q -m "not slow and not hardware"`
 - Lint and format: `ruff check . --fix` and `ruff format .`
+- The `hivelab` command (`hivelab mirror`): after a change to its entry point in `pyproject.toml`, run `pip install --no-deps --no-build-isolation -e .`
+
+## Fresh machine / Ubuntu setup
+- The environment: `environment.yml` (Commands above).
+- Files the code needs at run time that are not in git (the robot meshes, and any added later): `data/README.md`, with the commands that fetch each one.
+- Third-party code and papers in `refs/`: `refs/README.md`, with the URL and commit of each clone.
 
 ## Layout
 - src/hivelab/: the package. notebooks/: exploration only, never imported.

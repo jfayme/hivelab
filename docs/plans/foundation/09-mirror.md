@@ -5,15 +5,15 @@
 - **Estimated session:** build about 70 min (Gemini), tests about 60 min (Claude). The step is about 230 changed lines, about 1.5 sessions. It stays one step because Gate 2 needs all of it. If the build passes about 300 lines, stop after step 3 and split: 9a (judge, loop and command, text only) and 9b (MeshCat view and pose preview).
 
 ## 0. Handoff
-- **Build:** `Gemini` (Orchestrator: Carbon planner, Hydrogen executor at High) · **Tests:** `Claude` (Opus, xhigh) · **Pre-check:** `Gemini` (Neon at High) · **sci-review:** `Claude` (Opus, xhigh)
+- **Build:** `Claude` (Opus, xhigh; at your request on 2026-12-18, in place of Gemini) · **Tests:** `Gemini` (Hydrogen at High) · **Pre-check:** `Gemini` (Neon at High) · **sci-review:** `Gemini` (Neon at High), the model that did not build
 - **Branch:** `sci-foundation` (the plan's only branch). Not pushed before Inc 9 is done and you have reviewed it (your decision, 2026-12-18).
 - **Prerequisite:** Inc 8b `DONE` with its follow-up (`764bd17`, `7be9c5f`; re-check `SAFE TO MERGE`, `5800e70`).
 - **Read first:** this file; `./progress.md`; `../foundation.md` section 6 (the plausibility bullet: "`hivelab mirror` shows these flags and never stops on them"), Inc 9, Gate 2 and Gate 3; `src/hivelab/safety/feedback.py` (`start_feedback`, `check_state`, `FeedbackFault`); `src/hivelab/supervisor.py` `_startup_checks` (the consensus window D2 copies); `src/hivelab/commands.py` `_Move.wait_for_cycle` (the overrun rule); `src/hivelab/arm/sim.py`; `src/hivelab/robot/model.py`.
 - **Prompts, in order** (you paste each to the named model; one model works on the branch at a time):
   1. To Gemini (Neon at High): `Pre-check docs/plans/foundation/09-mirror.md with sci-review (sub-plan mode).`
-  2. To Gemini (Orchestrator, Carbon planner), after your approval: `Build docs/plans/foundation/09-mirror.md following plan-roadmap Mode 4.`
-  3. To Claude: `Test docs/plans/foundation/09-mirror.md following plan-roadmap Mode 4 (tests).`
-  4. To Claude: `Run sci-review on step 09 of docs/plans/foundation.md (the step's commits in progress.md).`
+  2. To Claude, after your approval: `Build docs/plans/foundation/09-mirror.md following plan-roadmap Mode 4.`
+  3. To Gemini (Hydrogen at High): `Test docs/plans/foundation/09-mirror.md following plan-roadmap Mode 4 (tests).`
+  4. To Gemini (Neon at High): `Run sci-review on step 09 of docs/plans/foundation.md (the step's commits in progress.md).`
 
 ## 1. Goal
 A read-only live view of the arm: `hivelab mirror` draws the joint angles in MeshCat and prints the tool position, temperatures, feedback ages and the gate's verdict on each reading, never enabling or commanding. This is the instrument for Gate 2 (you approve pose A on the simulated arm) and Gate 3 (`--hardware`, from Inc 10: signs, zero and URDF against the real arm).
@@ -152,7 +152,7 @@ Decisions (**for your approval**):
 4. **View** (Gemini): `full_model_q` and `MeshcatArmView` (D5), wired into `main`.
    - Run it by hand on the sim at the park pose and at one pose that is refused.
    - Align the Inc 9 card in `../foundation.md` with D1-D7.
-5. **Tests** (Claude): `tests/test_mirror.py`. No test starts a MeshCat server; the view is replaced.
+5. **Tests** (Gemini, since Claude built): `tests/test_mirror.py`. No test starts a MeshCat server; the view is replaced.
    - **Read-only:**
      - after `run_mirror` on a `SimArm` with `ManualClock` (every injected fault included), `command_log` is empty and `is_enabled` is false;
      - an AST scan finds no call named `enable`, `command_position` or `stop` in `mirror.py` or `cli.py`;
@@ -179,7 +179,7 @@ Decisions (**for your approval**):
 - `pytest -q -m "not slow and not hardware"`;
 - `ruff check .` and `ruff format --check .`;
 - pre-commit on the staged files;
-- by hand: `hivelab mirror --duration-s 10` opens MeshCat with the folded arm, and `hivelab mirror --pose-rad 0 0.5 -0.8 0 0.3 0 --duration-s 10` shows that pose with the verdict lines of D6.
+- by hand: `hivelab mirror --duration-s 10` opens MeshCat with the folded arm, and `hivelab mirror --pose-rad 0 0.3 0.5 0 0 0 --duration-s 10` shows that pose with the verdict lines of D6. (The draft's example, `0 0.5 -0.8 0 0.3 0`, is refused: joint 3 has `joint_position_min_rad` −0.02. It still serves as the refused case.)
 
 ## 5. Science-Critical
 Yes. At Gate 2 you approve pose A in this view, and at Gate 3 you confirm the signs, the zero and the URDF against the real arm in it. The view could mislead in three ways:
@@ -225,7 +225,7 @@ Verified zero new reference values needed (`tests/known_answers/robot_limits.csv
 
 ## Review notes
 
-- **R1 (2026-12-18 — Approval, D1–D7 + Pre-check):** Approved `09-mirror.md` (`D1–D7`) and all five `sci-review` pre-check minor notes (`60b84d5`); ready for Gemini to build (with the split trigger at ~300 lines if needed).
-- **R2 (2026-12-18 — D4 Display Units):** On the 1 Hz human-facing terminal report, show joint angles in **radians with degrees in parentheses** (e.g. `0.500 rad (28.6 deg)`), keeping radians primary and converting to degrees in one place at the human-facing edge (`AGENTS.md`).
-- **R3 (2026-12-18 — Survey Item A5 Limits Overlay):** Include the **toggleable safety-limits overlay** in MeshCat right now in Step 09 (or split into 9b if the build passes ~300 lines): translucent task-space box, `task_space_base_keepout_radius_m` keep-out cylinder, `task_space_reach_max_m` reach cylinder, and `arm_clearance_joint_z_min_m` floor plane, built once at startup directly from `RobotLimits` (never hardcoded, zero 10 Hz per-frame cost), grouped under `limits/` in MeshCat's browser Scene tree and toggleable via `--show-limits` / `--no-limits` CLI flag (default on; visual aid only — `check_target`/`check_path` remains the sole authority).
-- **R4 (2026-12-18 — Fresh-Machine / Ubuntu Asset Discovery):** In Step 09 step 1, add copy-pasteable Ubuntu/bash fetch commands in `data/README.md` for `data/robot_model/rebot_b601_rs/meshes/` (pinned to `Seeed-Projects/reBot-DevArm` commit `7faab1530837914ad58af5a159111f7781a6a2c5`) with a rule to document every future untracked runtime asset there, and add a short **"Fresh machine / Ubuntu setup"** block to `AGENTS.md` (auto-loaded by both Gemini and Claude via `@AGENTS.md` in `CLAUDE.md`) pointing to `environment.yml`, `data/README.md`, and `refs/README.md`.
+- **R1 (2026-12-18 — Approval, D1–D7 + Pre-check):** Approved `09-mirror.md` (`D1–D7`) and all five `sci-review` pre-check minor notes (`60b84d5`); ready for Gemini to build (with the split trigger at ~300 lines if needed). **Applied** (Claude, in the build commit): D1-D7 and all five pre-check notes (progress.md, Inc 9, maps each note to the code). The build came to 565 lines, past the trigger; you chose to keep one step (2026-12-18).
+- **R2 (2026-12-18 — D4 Display Units):** On the 1 Hz human-facing terminal report, show joint angles in **radians with degrees in parentheses** (e.g. `0.500 rad (28.6 deg)`), keeping radians primary and converting to degrees in one place at the human-facing edge (`AGENTS.md`). **Applied:** `_angle_text` in `mirror.py` is the one conversion, used only by the report.
+- **R3 (2026-12-18 — Survey Item A5 Limits Overlay):** Include the **toggleable safety-limits overlay** in MeshCat right now in Step 09 (or split into 9b if the build passes ~300 lines): translucent task-space box, `task_space_base_keepout_radius_m` keep-out cylinder, `task_space_reach_max_m` reach cylinder, and `arm_clearance_joint_z_min_m` floor plane, built once at startup directly from `RobotLimits` (never hardcoded, zero 10 Hz per-frame cost), grouped under `limits/` in MeshCat's browser Scene tree and toggleable via `--show-limits` / `--no-limits` CLI flag (default on; visual aid only — `check_target`/`check_path` remains the sole authority). **Applied:** `draw_limits` in `mirror.py`. The reach and keep-out cylinders span the tool's height range `task_space_z_min_m` to `task_space_z_max_m`, as the box does. The floor plate is 1 mm thick and twice `task_space_reach_max_m` wide, display sizes only.
+- **R4 (2026-12-18 — Fresh-Machine / Ubuntu Asset Discovery):** In Step 09 step 1, add copy-pasteable Ubuntu/bash fetch commands in `data/README.md` for `data/robot_model/rebot_b601_rs/meshes/` (pinned to `Seeed-Projects/reBot-DevArm` commit `7faab1530837914ad58af5a159111f7781a6a2c5`) with a rule to document every future untracked runtime asset there, and add a short **"Fresh machine / Ubuntu setup"** block to `AGENTS.md` (auto-loaded by both Gemini and Claude via `@AGENTS.md` in `CLAUDE.md`) pointing to `environment.yml`, `data/README.md`, and `refs/README.md`. **Applied:** a "Fetching on a fresh machine" section in `data/README.md`, with the bash commands, the commit and file-count checks and the rule for new assets; a "Fresh machine / Ubuntu setup" section in `AGENTS.md`, plus the `pip install --no-deps --no-build-isolation -e .` line under Commands.

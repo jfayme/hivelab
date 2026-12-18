@@ -295,7 +295,15 @@ Tests (Gemini), as `SimArm` drills: a refused command leaves the state and the c
 
 **Inc 9. [Gemini; tests Claude] `hivelab mirror`**
 Read-only: never enables, never commands. Shows live q in MeshCat (Pinocchio's own `MeshcatVisualizer`), the TCP, temperatures, feedback age and plausibility flags. Runs on `SimArm` first, to preview pose A; `--hardware` is used from Gate 3. Drawing the limits in the mirror is survey item A5, still to decide.
-Tests (Claude): the default backend is the sim; `mirror` never calls `enable()` or `command_position()`.
+As built (sub-plan `foundation/09-mirror.md`, D1-D7 and R1-R4, approved 2026-12-18; built by Claude at your request, tested by Gemini):
+- **Read-only:** `hivelab mirror` (`src/hivelab/mirror.py`, `src/hivelab/cli.py`) gives `run_mirror` only the arm's `read_state`.
+- **Flags:** each reading is judged by `check_state`. A fault is shown with every reason and never stops the mirror; it restarts the startup consensus, so a joint moved by hand or a restarted motor recovers.
+- **Rates:** readings at 50 Hz, the arm drawn at 10 Hz, a report each second, with angles in rad and degrees in parentheses.
+- **The drawn arm:** the gate's URDF model with both fingers at 0, the meshes in `data/` (`data/README.md` says how to fetch them), and the `gripper_end` axes.
+- **The limits:** the task-space box, the reach and keep-out cylinders and the arm-clearance floor are drawn from `RobotLimits` under `limits/`. This is survey item A5, decided at your review (R3); `--no-limits` hides them. A visual aid only.
+- **Pose preview:** `--pose-rad` starts the simulated arm at a pose and reports `check_target` and the park path's `check_path` (Gate 2).
+- **`--hardware`:** refused until Inc 10; it never falls back to the sim.
+Tests (Gemini, since Claude built it): the default backend is the sim; `mirror` never calls `enable()` or `command_position()`; the full list is in the sub-plan, step 5.
 **Later extension, decided 2026-12-11 and postponed until Inc 5 and Inc 10 exist:** a live terminal safety monitor. Per joint it shows the angle against its limits, the speed, the temperature level and the feedback age, plus the gate's status. Design constraints:
 - It displays exactly the `JointState`, limits and checks that the gate uses, never its own motor reads or its own limits.
 - Only one process can own the CAN bus (host ID 0xFD). So during motion the monitor shows the state the controller publishes, and it never opens the bus itself.
