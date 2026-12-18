@@ -79,7 +79,17 @@ Store pose A, the M1 bench target you approve at Gate 2, as six rows of yours in
 ## 5. Science-Critical
 Yes. It adds a human target to the safety limits file and its loader, and Inc 12 moves the powered arm to it. Branch `sci-foundation`.
 
-**Pre-check** (sci- only, filled by Gemini with sci-review sub-plan mode): date, PASS or FIX FIRST, findings table.
+**Pre-check** (Gemini, 2026-12-18, `sci-review` sub-plan mode):
+
+Verified zero invented values (`tests/known_answers/` untouched; the 6 `pose_a,joint1..6` values come exclusively from the human after Gate 2 preview in `hivelab mirror`, with `tolerance=0`, `unit=rad`, `verified_by`, and ISO `date`), verified SI units and naming alignment (`RobotLimits.pose_a_rad`, documented in `AGENTS.md` matching `park_pose_rad`), verified fail-closed loading (`load_limits` checks shape, finiteness, and `[joint_position_min_rad, joint_position_max_rad]` without creating a `limits ↔ gate` import cycle), verified Gate 2's bidirectional criterion (`check_target` + `check_path` park→A and A→park in independent Gemini tests `tests/test_pose_a.py`), and verified tight single-session scope (~25 lines). Three minor build notes to apply during implementation:
+
+| Severity | Section | Issue | Why it matters | Suggested fix |
+| --- | --- | --- | --- | --- |
+| MINOR | §3 (`tests/test_limits.py:90`) | §3 lists updating `_PER_JOINT_FIELDS` and the `park_pose` branch in `tests/test_limits.py`, plus `unprefixed_arrays` in `tests/test_limit_names.py`, but omits `assert len(csv_rows) == 76` at `tests/test_limits.py:90`. | Adding the 6 `pose_a` rows raises row count from 76 to 82, so step 2's test run would fail on line 90 unless the builder updates it alongside the field lists. | Include `len(csv_rows) == 82` in step 1's list of one-line test updates (and have Gemini verify the exact line diff in step 3). |
+| MINOR | §2 (line 36) & §4 step 2 | Reminds the human to add the trailing newline (`05b` MINOR 5) and states `0 0.3 0.5 0 0 0` is only a format example, not a recommendation. | Keeps CSV provenance clean and confirms row count moves `76 → 82` under `ALLOW_KNOWN_ANSWERS=1`. | Note `76 → 82` rows explicitly in step 2; zero impact on code behaviour. |
+| MINOR | §3 D4 & §4 step 3 | When Pose A equals `park_pose_rad` (`min_jerk_trajectory` returns 0 waypoints), `check_path` passes vacuously; `test_pose_a.py` should still verify `check_path` works cleanly on both directions (and reject any non-passing copy in a negative check or confirm `q_pose != park`). | Ensures the bidirectional check in `test_pose_a.py` stays meaningful regardless of which angles the human picks at Gate 2. | Also assert `preview_pose` matches `check_target` and `check_path` on `limits.pose_a_rad` (already listed in step 3). |
+
+**Verdict: PASS** *(0 BLOCKER, 0 MAJOR, 3 MINOR — scientifically sound, clean 3-bucket compliance, avoids import cycles, independent Gemini tests; ready for human approval once Pose A is chosen in `hivelab mirror`.)*
 
 ## 6. Risks
 - **A pose that passes the gate but is not conservative at the bench** (near the deck, a cable or a clamp). The gate knows only the limits; your review in MeshCat is the check, and stage 3 starts with the deck empty (Gate 4's checklist).

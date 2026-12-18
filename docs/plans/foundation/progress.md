@@ -759,7 +759,7 @@
   - Part B compares them with the log: about 140 lines, including `WarningEpisodes` moved out of `RunLog`, so that both share one copy.
 - **Found while planning:** `FeedbackFault` keeps a raising call's bad frames (in its `history`), but not its warnings. 05b R6 deferred their recovery to the replay, so the replay needs D3's small change to `feedback.py`. It changes no decision, and every existing feedback test must pass unchanged.
 - **For your decision:** D6, what the replay does when the code has changed since the run. Claude recommends (a): replay with this code, and say so in the report's first lines.
-- **Pre-check (sci-):** awaiting Gemini.
+- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18: 0 BLOCKER, 0 MAJOR, 4 MINOR build notes: clarify `D4(c)` when `Enable`/`ClearLatch` refuses after consensus passes e.g. 61/60.1 °C or start pose; call `WarningEpisodes.finish()` in `D4(a)` only when `ended_utc IS NOT NULL`; use `Path.resolve().as_uri() + "?mode=ro"` cleanly on Windows; clarify `D4(b)` fault-line order vs alerted-hold `state` notices).
 - **Approved:** not yet.
 
 ### Step 9c — Pose A in the limits file (`PLANNED` · 2026-12-18)
@@ -768,5 +768,5 @@
   - Gate 2's criterion (`check_target`; `check_path` from park to A and from A to park) is a test on the committed values, because the gate cannot be imported by the loader.
   - Claude's loader change and your rows land in one commit, with `ALLOW_KNOWN_ANSWERS=1` (08b's pattern), together with the CSV's missing final newline.
 - **When:** after you have chosen pose A with `hivelab mirror --pose-rad ...`. It does not depend on 9b.
-- **Pre-check (sci-):** awaiting Gemini.
+- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18: 0 BLOCKER, 0 MAJOR, 3 MINOR build notes: include `len(csv_rows) == 82` at `tests/test_limits.py:90` in builder's step 1 field-list updates; note `76 → 82` rows + trailing newline in step 2; keep bidirectional + `preview_pose` checks in `test_pose_a.py`).
 - **Approved:** not yet.
