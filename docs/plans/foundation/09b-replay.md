@@ -198,3 +198,9 @@ Verified zero invented reference values (`tests/known_answers/` untouched; repla
 - **Stop conditions:** the probe fails; Part A passes about 250 lines; an existing test in `tests/test_feedback.py` or `tests/test_runlog.py` would need a change.
 
 ## 7. Questions for Claude
+(Left empty; the implementer fills it.)
+
+## Review notes
+
+- **R1 (2026-12-18 — Approval, D1–D8 + D6(a) + Pre-check):** Human approved `09b-replay.md` (`D1–D5`, `D7–D8`), chose **D6 Option (a)** (replay with the current code and print both the run's commit/dirty state and this code's commit/dirty state in the report header, keeping exit status strictly tied to the comparison), and approved all four `sci-review` pre-check minor notes (`1c2613e`).
+- **R2 (2026-12-18 — Combined Build Step):** Human instructed building **both Part A and Part B together in one build step even though the combined diff exceeds 300 lines** (superseding the Part A ~250-line split guard), followed by Gemini writing `tests/test_replay.py` across both Part A and Part B. First run probe A1 (`mode=ro` on an unclosed WAL run using `Path.resolve().as_uri() + "?mode=ro"`).

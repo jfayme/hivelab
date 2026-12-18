@@ -751,22 +751,22 @@
   - Claude did not change these, as they are Gemini's tests; they can go into Phase 8's diff review or a later test commit.
 - **Seen, not changed (for your decision):** the fast suite's 2 warnings are third-party `DeprecationWarning`s from inside site-packages, both first imported by `mirror.py` (Inc 9): Pinocchio 3.9's `pinocchio/visualize/meshcat_visualizer.py` imports `hppfcl` ("update your 'hppfcl' imports to 'coal'"), and meshcat 0.3.2's `meshcat/servers/zmqserver.py` imports `zmq.eventloop.ioloop`. Neither is in this repo's code; the fix is upstream (a newer Pinocchio or meshcat), or a `filterwarnings` entry naming exactly these two messages, which would hide them.
 
-### Step 9b — `hivelab replay` (`PLANNED` · 2026-12-18)
+### Step 9b — `hivelab replay` (`APPROVED` · 2026-12-18)
 - **Sub-plan:** [09b-replay.md](./09b-replay.md) (Claude, 2026-12-18), from 05b D11 and D7a (R6), 08a D7 (R4), 08b D11 and D12 (R5) and your Inc 9 decision Q3. Claude builds, Gemini tests and runs the pre-check and the sci-review.
 - **In short:** `hivelab replay <run>` runs `start_feedback` and `check_state` again over a run's recorded readings, with the run's own limits text (its SHA-256 checked). It rebuilds every decision of the session, recovers the warnings and bad frames a raising call dropped (D7a), and checks the rebuilt decisions against the event log.
-- **Two parts:**
+- **Two parts (built together per R2):**
   - Part A rebuilds the decisions: about 210 lines, including `FeedbackFault.warnings` in `feedback.py` (additive; D3).
   - Part B compares them with the log: about 140 lines, including `WarningEpisodes` moved out of `RunLog`, so that both share one copy.
 - **Found while planning:** `FeedbackFault` keeps a raising call's bad frames (in its `history`), but not its warnings. 05b R6 deferred their recovery to the replay, so the replay needs D3's small change to `feedback.py`. It changes no decision, and every existing feedback test must pass unchanged.
-- **For your decision:** D6, what the replay does when the code has changed since the run. Claude recommends (a): replay with this code, and say so in the report's first lines.
-- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18: 0 BLOCKER, 0 MAJOR, 4 MINOR build notes: clarify `D4(c)` when `Enable`/`ClearLatch` refuses after consensus passes e.g. 61/60.1 °C or start pose; call `WarningEpisodes.finish()` in `D4(a)` only when `ended_utc IS NOT NULL`; use `Path.resolve().as_uri() + "?mode=ro"` cleanly on Windows; clarify `D4(b)` fault-line order vs alerted-hold `state` notices).
-- **Approved:** not yet.
+- **Decision (D6):** Option **(a)** — replay with this code, and print both commits / dirty flags clearly in the header (`Review notes R1`).
+- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18, `1c2613e`: 0 BLOCKER, 0 MAJOR, 4 MINOR build notes: clarify `D4(c)` when `Enable`/`ClearLatch` refuses after consensus passes e.g. 61/60.1 °C or start pose; call `WarningEpisodes.finish()` in `D4(a)` only when `ended_utc IS NOT NULL`; use `Path.resolve().as_uri() + "?mode=ro"` cleanly on Windows; clarify `D4(b)` fault-line order vs alerted-hold `state` notices).
+- **Approved:** yes (`2026-12-18`, Lavish review — `D1–D8` with `D6(a)`, all 4 pre-check notes, and **build both Part A and Part B together in one step even if > 300 lines** (`R2`); `09b` goes before `09c`).
 
-### Step 9c — Pose A in the limits file (`PLANNED` · 2026-12-18)
+### Step 9c — Pose A in the limits file (`SCHEMA APPROVED` · 2026-12-18)
 - **Sub-plan:** [09c-pose-a.md](./09c-pose-a.md) (Claude, 2026-12-18), from your Inc 9 decision Q2.
 - **The schema:** six rows of yours, `pose_a,jointN,<angle>,0,rad,<source>,<verified_by>,<date>`, loaded as `RobotLimits.pose_a_rad`, checked against the joint ranges as the park pose is.
   - Gate 2's criterion (`check_target`; `check_path` from park to A and from A to park) is a test on the committed values, because the gate cannot be imported by the loader.
   - Claude's loader change and your rows land in one commit, with `ALLOW_KNOWN_ANSWERS=1` (08b's pattern), together with the CSV's missing final newline.
-- **When:** after you have chosen pose A with `hivelab mirror --pose-rad ...`. It does not depend on 9b.
-- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18: 0 BLOCKER, 0 MAJOR, 3 MINOR build notes: include `len(csv_rows) == 82` at `tests/test_limits.py:90` in builder's step 1 field-list updates; note `76 → 82` rows + trailing newline in step 2; keep bidirectional + `preview_pose` checks in `test_pose_a.py`).
-- **Approved:** not yet.
+- **When:** after you have chosen a non-park Pose A with `hivelab mirror --pose-rad ...` (`09b` builds first).
+- **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18, `1c2613e`: 0 BLOCKER, 0 MAJOR, 3 MINOR build notes: include `len(csv_rows) == 82` at `tests/test_limits.py:90` in builder's step 1 field-list updates; note `76 → 82` rows + trailing newline in step 2; keep bidirectional + `preview_pose` checks in `test_pose_a.py`).
+- **Approved:** schema (`D1–D4` + 3 pre-check notes) approved `2026-12-18`; build held until `09b` completes and human provides the 6 non-park `pose_a` angles.

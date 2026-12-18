@@ -97,3 +97,9 @@ Verified zero invented values (`tests/known_answers/` untouched; the 6 `pose_a,j
 - **Runs recorded before the rows exist** carry limits text without `pose_a`. The replay (09b) refuses them, naming the missing row (09b section 6). No powered run exists before this step.
 
 ## 7. Questions for Claude
+(Left empty; the implementer fills it.)
+
+## Review notes
+
+- **R1 (2026-12-18 — Schema Approval, Build Deferred):** Human approved the `09c-pose-a.md` schema (`D1–D4`) and all three `sci-review` pre-check minor notes (`1c2613e`), and directed **building Step 09b first** while the human previews candidates in `hivelab mirror --pose-rad ...` to choose the 6 `pose_a` angles.
+- **Note on folded rest pose (`park_pose`):** The folded zero/rest pose `[0, 0, 0, 0, 0, 0]` is already `park_pose` in `tests/known_answers/robot_limits.csv`. Pose A must be an off-park pose passing `check_target` and `park <-> A` `check_path`: setting `pose_a == park_pose` yields `Δq = 0`, `N = 0` waypoints in `min_jerk_trajectory`, and zero arm motion in Inc 12 (`--to A`) and Inc 13 Stage 3 (`10 cycles of park -> pose A -> park`).
