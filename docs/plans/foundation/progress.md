@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
 - **Overall progress:** 12 / 17 increments complete (71%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 9 (`hivelab mirror`) `APPROVED` 2026-12-18 ([09-mirror.md](./09-mirror.md); pre-check `PASS` `60b84d5`; Review notes R1–R4: D1–D7 + 5 pre-check minor notes, rad + deg display on 1 Hz report, toggleable A5 limits overlay from `RobotLimits`, and Ubuntu fresh-machine asset pointers in `data/README.md` + `AGENTS.md`); ready for Gemini to build, then Claude tests and runs `sci-review`. Inc 8b `DONE` 2026-12-18 (**re-check `SAFE TO MERGE`** after follow-up `764bd17` / `7be9c5f`: 0 BLOCKER, 0 MAJOR, 1 cosmetic MINOR; `849 passed, 2 skipped`). Offline safety stack is complete; after Inc 9 come Gate 2 and your Phase 8 diff review in one pass before moving to Ubuntu and the real arm (your decision, 2026-12-18). Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; MINOR 1–3 follow-up `DONE` `6d24728`, `cbb9d2c`). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting Phase 8 diff review. `sci-foundation` is not pushed until then.
+- **Current focus:** Inc 9 (`hivelab mirror`) `IN PROGRESS` 2026-12-18: built by Claude at your request (`8cda25d`, R1–R4 and the 5 pre-check notes applied); awaiting Gemini's tests, then Gemini's `sci-review` ([09-mirror.md](./09-mirror.md)). Inc 8b `DONE` 2026-12-18 (**re-check `SAFE TO MERGE`** after follow-up `764bd17` / `7be9c5f`: 0 BLOCKER, 0 MAJOR, 1 cosmetic MINOR; `849 passed, 2 skipped`). Offline safety stack is complete; after Inc 9 come Gate 2 and your Phase 8 diff review in one pass before moving to Ubuntu and the real arm (your decision, 2026-12-18). Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; MINOR 1–3 follow-up `DONE` `6d24728`, `cbb9d2c`). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting Phase 8 diff review. `sci-foundation` is not pushed until then.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -36,7 +36,7 @@
 | 7′ | Name the limits by space & centralize constants | 1 · offline | Gemini / Claude (CSV: you) | DONE | [07p-limit-space-names.md](./07p-limit-space-names.md) | `9e8a736`, `5da8d3e` | fast suite: 677 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8a | `move_joints` command and run log (Parts A and B) | 1 · offline | Claude / Gemini (CSV: you) | DONE | [08a-move-joints.md](./08a-move-joints.md) | `9d6085e`, `5b3ea38`, `5bb19ef`, `82598d1`, `6d24728`, `cbb9d2c` | `pytest tests/test_runlog.py tests/test_commands.py tests/test_limits.py tests/test_constants.py`: 115 passed (14 runlog, 17 commands, 77 limits, 7 constants); fast suite: 809 passed, 2 skipped; `ruff` + pre-commit clean |
 | 8b | `ArmController` session | 1 · offline | Claude / Gemini (CSV: you) | DONE (re-check SAFE TO MERGE) | [08b-arm-controller.md](./08b-arm-controller.md) | `0a0b700`, `65a40b5`, `764bd17`, `7be9c5f` | fast suite: 849 passed, 2 skipped; `ruff` + pre-commit clean; re-check `SAFE TO MERGE` (0 BLOCKER, 0 MAJOR) |
-| 9 | `hivelab mirror` | 1 · offline | Gemini / Claude | APPROVED (R1–R4) | [09-mirror.md](./09-mirror.md) | `60b84d5` (pre-check) | Pre-check `PASS` (0 BLOCKER, 0 MAJOR, 5 MINOR) |
+| 9 | `hivelab mirror` | 1 · offline | Claude / Gemini (swapped at your request) | IN PROGRESS (built, awaiting tests) | [09-mirror.md](./09-mirror.md) | `60b84d5` (pre-check), `8cda25d` (build) | builder: fast suite 849 passed, 2 skipped; `ruff` + pre-commit clean; 33/33 builder drills |
 | 10 | `MotorBridgeArm`, read-only | 2 · Ubuntu, torque off | Claude / Gemini | PENDING | — | — | — |
 | 11 | `MotorBridgeArm`, commands | 3 · Ubuntu, powered | Claude / Gemini | PENDING | — | — | — |
 | 12 | `hivelab move-joints` | 3 · Ubuntu, powered | Gemini / Claude | PENDING | — | — | — |
@@ -616,8 +616,8 @@
   - **Cosmetic MINOR note (no fix required):** in `src/hivelab/supervisor.py:685-686` (`_note_suppressed`), `self._log_state(...)` runs one line before `self._operator.alert(message)` when `check_healthy()` fails; harmless today because `log_reading` already confirmed the log is open earlier in the cycle, though alert-first (matching `_report_lost_arm`) would be slightly cleaner defensively.
 - **Next:** Draft sub-plan for **Inc 9 (`hivelab mirror`)** (Claude plans, Gemini builds, Claude tests — then Gate 2 offline sign-off and Phase 8 diff review). Done: see Inc 9 below.
 
-### Inc 9 — `hivelab mirror` (`APPROVED` · 2026-12-18)
-- **Sub-plan:** [09-mirror.md](./09-mirror.md) (Claude, 2026-12-18). Gemini builds, Claude tests; a sci- step, so Gemini pre-checks and Claude runs the sci-review.
+### Inc 9 — `hivelab mirror` (`IN PROGRESS` · 2026-12-18)
+- **Sub-plan:** [09-mirror.md](./09-mirror.md) (Claude, 2026-12-18). Planned as Gemini builds, Claude tests. You asked Claude to build (2026-12-18), so Gemini writes the tests and runs the sci-review, as the model that did not build.
 - **Pre-check (sci-):** `PASS` (Gemini, 2026-12-18, `60b84d5`: 0 BLOCKER, 0 MAJOR, 5 MINOR build notes: sum `FeedbackFault.history.bad_total` on fault and return empty warmup `reasons=()`, check Pinocchio joint/frame existence & `nq == 1` in `full_model_q` / `MeshcatArmView`, avoid `SimArm` cycle-0 2 ms latency `NaN` + validate `duration_s`, short-circuit `--hardware` before mesh/view and catch out-of-protocol `--pose-rad` cleanly, use `pip install --no-deps --no-build-isolation -e .`).
 - **Approved:** by you on 2026-12-18 (via Lavish `.lavish/foundation-09-review.html`, Review notes R1–R4 in `09-mirror.md`):
   - **R1:** Approved D1–D7 + all 5 pre-check minor notes (`60b84d5`), ready for Gemini to build (split at ~300 lines if needed).
@@ -637,4 +637,67 @@
   - The full model with the fingers at 0 gives `fk_tcp`'s tool pose exactly (0.0 over 200 poses).
   - One MeshCat `display()` takes 15 ms (median), 36 ms at most.
 - **Open for Gate 2, not this step:** where pose A is recorded for Inc 12's `--to A`.
-- **Next:** Gemini (Orchestrator, Carbon planner): `Build docs/plans/foundation/09-mirror.md following plan-roadmap Mode 4.` (applying Review notes R1–R4 and the 5 pre-check minor notes).
+- **Built (Claude, `8cda25d`, 2026-12-18):**
+  - `src/hivelab/mirror.py`: `Verdict`, `MirrorJudge`, `MirrorSummary`, `run_mirror`, `preview_pose`, `full_model_q`, `draw_limits` (R3) and `MeshcatArmView`.
+  - `src/hivelab/cli.py`: `main` and `hivelab mirror`.
+  - `pyproject.toml`: the `hivelab` entry point, installed with `pip install --no-deps --no-build-isolation -e .`.
+  - `data/README.md` (R4): the mesh row, now fetched, and the fetch commands.
+  - `AGENTS.md` (R4): "Fresh machine / Ubuntu setup", plus the install line under Commands.
+  - `foundation.md`: the Inc 9 card, as built.
+  - `09-mirror.md`: the roles swapped, R1–R4 marked applied, and a demo pose that passes.
+  - The meshes were copied locally (74 files, 81 MB) from `refs/code/reBot-DevArm` at `7faab15`, checked with `rev-parse`; they are not in git.
+- **Pre-check notes, where each was applied:**
+  1. On a fault, `MirrorJudge.judge` adds `FeedbackFault.history.bad_total`, which includes the frame that caused it. Warm-up readings return `Verdict(False, None, ())`.
+  2. `full_model_q` checks `q_rad` (finite), `existJointName` and `nq == 1` for each joint; `MeshcatArmView` checks `existFrame(TCP_FRAME)` and the joint names before the viewer starts.
+  3. `main` builds the `SimArm` before the viewer, so its frames have arrived by the first read. `run_mirror` checks every callable, `limits` (through `MirrorJudge`) and `duration_s` (`checked_real`, positive).
+  4. `main` handles `--hardware` before anything is loaded. `--hardware` with `--pose-rad` is a usage error, and so is a NaN, inf or beyond-4π `--pose-rad` (`ValueError` from `SimArm` or the preview, exit 2).
+  5. The install command above.
+- **Build choices for the tester and the reviewer:**
+  - **Draw and report timing:** the first reading is drawn, then every 5th (`cycle % 5 == 0`, before the count goes up). A report follows each 50th reading, so a run shorter than 1 s prints only the summary.
+  - **Duration:** `duration_s` is rounded to whole cycles, at least one (1.0 s gives 50 readings).
+  - **The report's "latest reading with reasons":** the time is from the mirror's start, and the label is the fault class, or "warning" when the reasons carry no class.
+  - **Exit statuses:** usage errors exit 2 through argparse (`SystemExit`); `--hardware` returns 2; a missing `--mesh-dir` or an `ArmBackendError` returns 1; the end of `--duration-s` or Ctrl-C returns 0.
+  - **Ctrl-C:** a `KeyboardInterrupt` inside `run_mirror` ends the loop and returns the summary, with only the completed readings counted.
+  - **The viewer:** `MeshcatVisualizer(model, None, visual_model)`, so no collision copy of the meshes is loaded.
+  - **Limits overlay (R3):** the reach and keep-out cylinders span `task_space_z_min_m` to `task_space_z_max_m`, as the box does, turned upright by a quarter turn about x (MeshCat's cylinders stand along y). The floor is 1 mm thick and `2 × task_space_reach_max_m` wide, at `arm_clearance_joint_z_min_m`.
+  - **One deviation from the sub-plan's signatures:** `MeshcatArmView` has no `url` attribute, because MeshCat prints its URL itself. It takes `limits` as a second argument instead: None draws no limits.
+- **Size: 565 lines** (`mirror.py` 451, `cli.py` 114; 461 without blank and comment lines), against an estimate of about 230 and a split trigger of about 300. The estimate (Claude's) was too low: the docstrings and checks the repo asks for, the pre-check notes, and R3's overlay (about 45 lines). The builder did not count at step 3 as the plan said. You chose to keep one step (2026-12-18).
+- **Builder sanity run** (scratchpad `sanity_09_mirror.py`, not a test): 33 of 33 drills pass.
+  - **Verdicts:**
+    - a clean start is trusted from the 3rd reading;
+    - one glitch is a trusted warning;
+    - two in a row give `STOP_AND_ALERT`, a restart, and trust again;
+    - 75, 90 and 125 °C, fault flags and a paused motor are shown and recover;
+    - a joint left displaced by 0.3 rad, and a sequence reset to 0, both recover;
+    - the bad frames sum over a restart (3).
+  - **Commands:** `SimArm.command_log` stays empty and the arm disabled.
+  - **Timing:**
+    - 1.0 s gives 50 readings, 10 draws and 1 report;
+    - a 40 ms `show` is counted as overruns (8);
+    - a lost bus raises `ArmBackendError`;
+    - Ctrl-C returns the summary.
+  - **Preview:** the park pose passes. `0 0.5 -0.8 0 0.3 0` is refused by `check_target` (joint 3 below −0.02 rad, with tool and clearance reasons), and its path to park (215 waypoints) at waypoint 1.
+  - **Model:** `full_model_q` and the live viewer's `gripper_end` equal `fk_tcp` (0.0 difference, 200 poses).
+  - **Overlay:** `draw_limits` gives 4 shapes under `limits/`, a box of 0.48 × 1.0 × 0.55 m, and cylinders standing along z.
+  - **Command line:** `--hardware` returns 2; the 4 usage errors exit 2; a missing mesh folder returns 1.
+- **One drill expectation was wrong, not the code.** Two glitches injected back to back made three bad frames in a row. The third frame arrived while the consensus was collecting readings, so it appears as a consensus refusal (the angles span 0.0425 rad), not in the count. This is the gap D2 records ("bad frames are not counted during a consensus").
+- **Live runs, Windows:**
+  - `hivelab mirror --duration-s 3`: 150 readings, 0 overruns, 2 untrusted warm-up readings, exit 0.
+  - `hivelab mirror --pose-rad 0 0.3 0.5 0 0 0 --duration-s 1 --no-limits`: both preview checks pass (134 waypoints); tool at (0.2875, 0, 0.3889) m; exit 0.
+  - `hivelab mirror --hardware`: exit 2.
+  - With the meshes loaded once, `show()` takes 13 ms (median), 25 ms at most. A draw delays the next reading by less than one period, so it is not an overrun.
+- **Verification (builder):**
+  - fast suite: `849 passed, 2 skipped, 2 warnings`;
+  - `ruff check .`: all checks passed; `ruff format --check .`: 79 files already formatted;
+  - pre-commit hooks passed on `8cda25d`;
+  - no test was changed.
+- **Notes for Gemini's tests** (sub-plan step 5; write `tests/test_mirror.py`):
+  - **No MeshCat server:**
+    - replace `MeshcatArmView` in `hivelab.cli` (monkeypatch) for the `main` tests;
+    - test `draw_limits` with a fake viewer whose `__getitem__(path)` returns a node with `set_object` and `set_transform`;
+    - test `full_model_q` with `pin.buildModelFromUrdf(str(URDF_PATH))` (no meshes).
+  - **Drive `run_mirror` with a `ManualClock`** and a `wait_until` that advances it to the requested time. Without a viewer delay, the first `SimArm` reading has no frames, so the first consensus attempt is refused (reading 1 has age inf and seq −1), as in the drill output.
+  - **The bad-frame count:** to check that it sums over a restart, separate the glitches with clean frames. Back-to-back glitches put the third frame in the consensus window (above).
+  - **`main(["mirror", "--duration-s", "0.1"])`** runs in real time (about 0.1 s plus the startup), with the view replaced.
+  - **Two tests of the pre-check notes:** the warm-up verdict is `(False, None, ())`; `--hardware` with a missing `--mesh-dir` still returns 2.
+- **Next:** Gemini (Hydrogen at High) writes `tests/test_mirror.py` (Mode 4, tests). Then Gemini (Neon at High) runs the sci-review of `8cda25d`. Then Gate 2 and your Phase 8 diff review.
