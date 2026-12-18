@@ -3,7 +3,7 @@
 - **Master plan:** `../foundation.md`
 - **Last updated:** 2026-12-18
 - **Overall progress:** 11 / 17 increments complete (65%; Inc 5 split into 5a and 5b on 2026-12-16; Inc 7′ added 2026-12-17; 5b split into 5b and 5c on 2026-12-17); Gate 1 passed 2026-12-15
-- **Current focus:** Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; Q1–Q3 decided via Lavish — small follow-up `APPROVED` for Minor 1–3, then Inc 8b sub-plan). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting your phase 8 diff review.
+- **Current focus:** Inc 8a `DONE` 2026-12-18 (`sci-review` `SAFE TO MERGE`: 0 BLOCKER, 0 MAJOR, 3 MINOR; Q1–Q3 decided via Lavish — follow-up for Minor 1–3: code `DONE` `6d24728`, tests pending (Gemini); then Inc 8b sub-plan). Inc 5c `DONE` 2026-12-17 (`a49a825`, `4367aea`; MINOR 1 follow-up `DONE` `5e8845f`, `3e6dcfb`). Inc 5b `DONE` (`da61232`, `870ff48`, `5b72fe4`, `af36f40`), Inc 7′ `DONE` (`9e8a736`, `5da8d3e`), Inc 7 `DONE` (`8ea3661`), Inc 6 `DONE` — all awaiting your phase 8 diff review.
 - **Next human gate:** Gate 2 — Offline sign-off (after Inc 9)
 - **Active branch:** `sci-foundation` for the whole plan (renamed from `feat/setup` on 2026-12-16; one branch per plan, workflow v2)
 - **HTML dashboard (local):** `.lavish/foundation-roadmap.html`
@@ -462,13 +462,26 @@
   - **Q1:** Approved Claude's Part A deviation (`synchronous=FULL`) and all five Part B build choices (overrun `t0` shift, hold-first-then-log, `move_start` before Step 1, `ArmBackendError` → `STOP_AND_ALERT`, shared `_SEVERITY`).
   - **Q2:** Deferred `executemany` GIL writer batching past M1 (keep `runlog.py` simple; enforce sleeping `wait_until` in Inc 12).
   - **Q3:** Approved fixing all 3 `sci-review` MINOR findings in a quick follow-up before Inc 8b (Claude: Minor 1 & 2 code; Gemini: Minor 3 + tests for Minor 1 & 2).
-- **Remaining in this step:** the approved MINOR 1–3 follow-up below, and your phase 8 diff review (including Gemini's tests `5b3ea38` and `82598d1`).
+- **Remaining in this step:** Gemini's tests for the MINOR 1–3 follow-up below (code `DONE`, `6d24728`), and your phase 8 diff review (including Gemini's tests `5b3ea38` and `82598d1`, and the follow-up commits).
 
-### Follow-up — sci-review minor findings, step 08a (`APPROVED` · 2026-12-18)
+### Follow-up — sci-review minor findings, step 08a (code `DONE` `6d24728` · tests pending · 2026-12-18)
 - **Approved:** by you on 2026-12-18 via Lavish review (Q3: fix all 3 MINOR findings; Claude fixes the code, Gemini fixes and adds the tests).
 - **Claude part (code):**
   1. **MINOR 1 (`src/hivelab/commands.py`):** add `self.send_attempted = False` on `_Move`, set `self.send_attempted = True` right before calling `self.arm.command_position(...)` in `_Move.send()`, and gate Layer 1 `self.arm.stop(behaviour)` in `_Move.fail()` on `if self.send_attempted:` (keeping `self.sent` as the count of completed sends and `self.q_commanded` as `q_held` when waypoint 1 fails).
   2. **MINOR 2 (`src/hivelab/runlog.py`, `src/hivelab/commands.py`):** change `if lag_s > lag_max_s:` (`runlog.py:591`) to `if not lag_s <= lag_max_s:` so a `NaN` clock fails closed in `check_healthy()`, and change `if lasted_s >= grace_s:` (`commands.py:240`) to `if not lasted_s < grace_s:` for consistent NaN-safe fail-closed style.
+- **Done (Claude, 2026-12-18, `6d24728`):** both code fixes, as above.
+  - `commands.py`: `_Move.send_attempted` is set just before `command_position`, and `fail()` holds the arm when it is set. `sent` still counts the commands the backend accepted. The module docstring and `MoveFault.q_held_rad` now say "once a send has been tried" and "if no send succeeded".
+  - `runlog.py`: the `check_healthy` message now reads "… queued nan s ago, not within runlog_writer_lag_max_s 2.0". It used to say "above", which is false for NaN. Tests match on the field name, so none change.
+  - The tracking grace change is for consistent style only: `JointState` already refuses a non-finite `read_time_s`, so `lasted_s` cannot be NaN there.
+  - **Behaviour change for the tester:**
+    - A dead bus on the first send now raises `ArmBackendError` ("bus lost: cannot send stop(hold)") with the `MoveFault` as its `__cause__`, not a bare `MoveFault`. That matches every later send.
+    - A first send refused by a live bus gives `MoveFault` `STOP_AND_ALERT` "command_position failed: …". The only new entry in the command log is `stop(HOLD)`. The run log gets `stop_hold` and the events `move_start` and `fault`.
+    - Faults before any send (step 1, `REFUSED`) still send no stop.
+  - **Verification:**
+    - Builder probe (not a test; `sanity_08a_minors.py` in the session scratchpad): 17 checks pass, covering the three cases above.
+    - NaN clock: `check_healthy` raises naming `runlog_writer_lag_max_s`. Exactly the limit still passes, and one ULP above still raises.
+    - `pytest -q -m "not slow and not hardware"`: `807 passed, 2 skipped, 2 warnings`, unchanged. `ruff check .`: `All checks passed!` `ruff format --check .`: `73 files already formatted`. Pre-commit: all passed.
+  - Inject the first-send failure by replacing `arm.command_position` on the `SimArm` instance with a function that raises `ArmBackendError` on its first call. For the dead-bus case, that function calls `arm.lose_bus()` first. Plain `lose_bus()` before the move does not work: `read_state` fails at step 1, before any send.
 - **Gemini part (tests, after Claude commits):**
   1. **MINOR 1 test (`tests/test_commands.py`):** verify that when `command_position` raises `ArmBackendError` on waypoint 1 (`i = 0`), `move_joints` calls `arm.stop(HOLD)` (and propagates `ArmBackendError` chained to `MoveFault` if `stop(HOLD)` also fails) while keeping `MoveFault.q_held_rad == q_held`.
   2. **MINOR 2 test (`tests/test_runlog.py`):** verify that a `NaN` reading from `clock()` makes `check_healthy()` raise `RunLogError` (fail closed).
